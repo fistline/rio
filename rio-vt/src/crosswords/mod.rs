@@ -1478,6 +1478,14 @@ impl<U: EventListener> Crosswords<U> {
         }
     }
 
+    /// Whether the cursor follows the defaults: no program chose a style
+    /// (DECSCUSR, OSC 50) since the start, the last `CSI 0 SP q` or the
+    /// last reset. A host that draws its own default cursor reads this to
+    /// tell the default from a program's explicit block.
+    pub fn cursor_is_default(&self) -> bool {
+        self.cursor_is_default
+    }
+
     /// Mark the visible rows of `range` for the next snapshot. A
     /// selection or a highlight paints over rows without changing
     /// their content, so nothing else would copy them again. Both the

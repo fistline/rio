@@ -611,6 +611,13 @@ pub struct SurfaceDesc {
     pub pixel_width: u16,
     pub pixel_height: u16,
     pub scrollback: usize,
+    /// The default cursor shape: drawn until a program chooses one, and
+    /// what `CSI 0 SP q` and a reset go back to. See
+    /// [`Surface::set_default_cursor_style`].
+    pub cursor_shape: CursorShape,
+    /// The default blink; `None` is a steady cursor programs may make
+    /// blink. See [`Surface::set_default_cursor_style`].
+    pub cursor_blinking: Option<bool>,
 }
 
 impl Default for SurfaceDesc {
@@ -624,6 +631,8 @@ impl Default for SurfaceDesc {
             pixel_width: 720,
             pixel_height: 432,
             scrollback: 10_000,
+            cursor_shape: CursorShape::Block,
+            cursor_blinking: None,
         }
     }
 }
@@ -907,12 +916,13 @@ impl Surface {
                 desc.pixel_width,
                 desc.pixel_height,
             ),
-            CursorShape::Block,
+            desc.cursor_shape,
             listener.clone(),
             WindowId::from(id as u64),
             id,
             desc.scrollback,
         );
+        terminal.set_default_cursor_style(desc.cursor_shape, desc.cursor_blinking);
         terminal.set_program_status_enabled(engine.delegate.handles_program_status());
         terminal.set_glyph_formats(glyph_formats);
         #[cfg(feature = "graphics")]
@@ -1179,6 +1189,28 @@ impl Surface {
     /// still wins at runtime.
     pub fn set_grapheme_clustering(&self, enabled: bool) {
         self.terminal.lock().set_grapheme_clustering(enabled);
+    }
+
+    /// Set the default cursor style, from the host's settings, at runtime.
+    /// The cursor on screen takes it while it follows the defaults (no
+    /// program chose a style, or one went back with `CSI 0 SP q`, or a
+    /// reset); a style a program chose (an insert-mode beam) stays until
+    /// it selects the default again, which then is this one. `blinking`
+    /// unset is a steady cursor programs may make blink; set, it is the
+    /// default and mode 12 is ignored. A change is in the next render
+    /// state update.
+    pub fn set_default_cursor_style(&self, shape: CursorShape, blinking: Option<bool>) {
+        self.terminal
+            .lock()
+            .set_default_cursor_style(shape, blinking);
+    }
+
+    /// Whether the cursor follows the defaults: no program chose a style
+    /// (DECSCUSR, OSC 50) since the start, the last `CSI 0 SP q` or the
+    /// last reset. [`RenderState::cursor_shape`] alone cannot tell the
+    /// default from a program's explicit block.
+    pub fn cursor_is_default(&self) -> bool {
+        self.terminal.lock().cursor_is_default()
     }
 
     /// Whether the host breaks shaping runs around the cursor cell, as
@@ -2063,6 +2095,82 @@ mod tests {
         assert!(!surface.scroll_wheel(5, 0, 0, Modifiers::empty()));
         state.update();
         assert!(state.display_offset() > 0, "the view should have moved");
+    }
+
+    /// A sleeper surface (prints nothing, so only injected output moves the
+    /// cursor style) and its render state, for the default cursor tests.
+    fn cursor_fixture(desc: SurfaceDesc) -> (Engine, Surface, RenderState) {
+        let engine = Engine::new(Arc::new(CountingDelegate {
+            wakeups: AtomicUsize::new(0),
+        }));
+        let surface = engine
+            .create_surface(&SurfaceDesc {
+                shell: Some("/bin/sh".to_string()),
+                args: vec!["-c".to_string(), "sleep 300".to_string()],
+                ..desc
+            })
+            .expect("spawn sleeper");
+        let state = RenderState::new(&surface);
+        (engine, surface, state)
+    }
+
+    // The host's default cursor is drawn until a program chooses a shape;
+    // `CSI 0 SP q` and RIS go back to it. An explicit block is a program's
+    // choice even though it looks like the old default.
+    #[test]
+    fn the_default_cursor_style_holds_until_a_program_chooses() {
+        let (_engine, surface, mut state) = cursor_fixture(SurfaceDesc {
+            cursor_shape: CursorShape::Underline,
+            ..SurfaceDesc::default()
+        });
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Underline);
+        assert!(surface.cursor_is_default());
+
+        surface.inject_output(b"\x1b[6 q");
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Beam);
+        assert!(!surface.cursor_is_default());
+
+        surface.inject_output(b"\x1b[2 q");
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Block);
+        assert!(
+            !surface.cursor_is_default(),
+            "an explicit block is a choice"
+        );
+
+        surface.inject_output(b"\x1b[0 q");
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Underline);
+        assert!(surface.cursor_is_default());
+
+        surface.inject_output(b"\x1b[5 q\x1bc");
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Underline, "RIS");
+        assert!(surface.cursor_is_default());
+    }
+
+    // A settings change shows at once on a cursor that follows the
+    // defaults, and waits behind a program's choice.
+    #[test]
+    fn a_new_default_cursor_style_shows_only_while_the_cursor_is_default() {
+        let (_engine, surface, mut state) = cursor_fixture(SurfaceDesc::default());
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Block);
+
+        surface.set_default_cursor_style(CursorShape::Beam, None);
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Beam);
+
+        surface.inject_output(b"\x1b[4 q");
+        surface.set_default_cursor_style(CursorShape::Block, None);
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Underline);
+
+        surface.inject_output(b"\x1b[0 q");
+        state.update();
+        assert_eq!(state.cursor_shape(), CursorShape::Block, "the new default");
     }
 
     /// A surface and render state for the synchronized update tests. The
