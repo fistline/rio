@@ -269,6 +269,19 @@ pub trait SurfaceDelegate: MaybeSendSync + 'static {
     fn wakeup(&self, surface: SurfaceId);
     fn action(&self, _surface: SurfaceId, _action: Action) {}
     fn clipboard_write(&self, _surface: SurfaceId, _kind: ClipboardType, _text: String) {}
+    /// A program asked to read the clipboard (OSC 52 with `?`). Return
+    /// the text to send it, or `None` to decline, which is the default:
+    /// a program reading the clipboard sees whatever the user copied
+    /// anywhere, so allowing it is the host's policy to set (ask, allow
+    /// per surface, never). Called with the terminal locked; only look
+    /// the text up here, calling back into the surface deadlocks.
+    fn clipboard_read(
+        &self,
+        _surface: SurfaceId,
+        _kind: ClipboardType,
+    ) -> Option<String> {
+        None
+    }
     fn close_surface(&self, _surface: SurfaceId) {}
     /// Whether this delegate acts on `Action::ProgramStatus` (OSC 7501).
     /// Read once per surface at creation. While false, the terminal
@@ -481,9 +494,15 @@ impl Listener {
             }
             // Not answered here. The terminal is told the query is
             // settled, so the replies behind it take the direct path.
+            RioEvent::ClipboardLoad(_, kind, format) => {
+                let answer = self
+                    .delegate
+                    .clipboard_read(self.surface_id, kind)
+                    .map(|text| format(&text).into_bytes());
+                self.pass_back(answer.map(Cow::Owned).unwrap_or(Cow::Borrowed(&[])));
+            }
             RioEvent::ColorRequest(..)
             | RioEvent::TextAreaSizeRequest(..)
-            | RioEvent::ClipboardLoad(..)
             | RioEvent::GlyphProtocolQuery { .. }
             | RioEvent::GlyphProtocolGraphemeQuery { .. } => {
                 self.pass_back(Cow::Borrowed(&[]));
