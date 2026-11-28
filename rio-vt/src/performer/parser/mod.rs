@@ -186,6 +186,12 @@ impl Parser {
 
     /// Advance the parser state.
     ///
+    /// True when no escape sequence, control string or UTF-8 character
+    /// is in progress: the next byte starts something new.
+    pub fn is_ground(&self) -> bool {
+        self.state == State::Ground && self.partial_utf8_len == 0
+    }
+
     /// Requires a [`Perform`] implementation to handle the triggered actions.
     #[inline]
     pub fn advance<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) {
