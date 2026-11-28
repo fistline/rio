@@ -2901,6 +2901,20 @@ impl<U: EventListener> Crosswords<U> {
         CursorState { pos, content }
     }
 
+    /// Switch screens the way 47 and 1047 do: the cursor stays where it
+    /// is on the screen switched to, and the primary screen's saved
+    /// cursor (DECSC) is left alone.
+    fn swap_alt_keeping_cursor(&mut self) {
+        let pos = self.grid.cursor.pos;
+        let saved = (!self.mode.contains(Mode::ALT_SCREEN))
+            .then(|| self.grid.saved_cursor.clone());
+        self.swap_alt();
+        if let Some(saved) = saved {
+            self.inactive_grid.saved_cursor = saved;
+        }
+        self.grid.cursor.pos = pos;
+    }
+
     pub fn swap_alt(&mut self) {
         if !self.mode.contains(Mode::ALT_SCREEN) {
             // Set alt screen cursor to the current primary screen cursor.
@@ -3358,6 +3372,11 @@ impl<U: EventListener> Handler for Crosswords<U> {
                     self.swap_alt();
                 }
             }
+            NamedPrivateMode::SwapScreenLegacy | NamedPrivateMode::SwapScreen => {
+                if !self.mode.contains(Mode::ALT_SCREEN) {
+                    self.swap_alt_keeping_cursor();
+                }
+            }
             NamedPrivateMode::ShowCursor => {
                 if !self.mode.contains(Mode::SHOW_CURSOR) {
                     self.mode.insert(Mode::SHOW_CURSOR);
@@ -3473,6 +3492,11 @@ impl<U: EventListener> Handler for Crosswords<U> {
                     self.swap_alt();
                 }
             }
+            NamedPrivateMode::SwapScreenLegacy | NamedPrivateMode::SwapScreen => {
+                if self.mode.contains(Mode::ALT_SCREEN) {
+                    self.swap_alt_keeping_cursor();
+                }
+            }
             NamedPrivateMode::ShowCursor => {
                 if self.mode.contains(Mode::SHOW_CURSOR) {
                     self.mode.remove(Mode::SHOW_CURSOR);
@@ -3552,7 +3576,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
                 NamedPrivateMode::UrgencyHints => {
                     self.mode.contains(Mode::URGENCY_HINTS).into()
                 }
-                NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
+                NamedPrivateMode::SwapScreenAndSetRestoreCursor
+                | NamedPrivateMode::SwapScreenLegacy
+                | NamedPrivateMode::SwapScreen => {
                     self.mode.contains(Mode::ALT_SCREEN).into()
                 }
                 NamedPrivateMode::BracketedPaste => {
@@ -7641,6 +7667,42 @@ mod tests {
     // The alt screen has no scrollback and the primary viewport may be
     // scrolled into it. A screen swap brings the vi cursor onto a row
     // the new viewport shows, in both directions.
+    // 47 and 1047 enter and leave the alternate screen like 1049, but
+    // the cursor moves with the switch instead of being kept per screen.
+    #[test]
+    fn modes_47_and_1047_swap_screens_and_carry_the_cursor() {
+        for mode in ["47", "1047"] {
+            let size = CrosswordsSize::new(20, 6);
+            let window_id = crate::event::WindowId::from(0);
+            let mut cw = Crosswords::new(
+                size,
+                CursorShape::Block,
+                VoidListener {},
+                window_id,
+                0,
+                10,
+            );
+            let mut parser = crate::performer::handler::Processor::default();
+            let plain = |cw: &Crosswords<VoidListener>| {
+                cw.format(crate::crosswords::formatter::FormatOptions::plain())
+            };
+            parser.advance(&mut cw, b"primary\x1b[2;3H");
+            parser.advance(&mut cw, format!("\x1b[?{mode}h").as_bytes());
+            assert!(cw.mode().contains(Mode::ALT_SCREEN), "{mode} enters");
+            assert_eq!(cw.grid.cursor.pos, Pos::new(Line(1), Column(2)), "{mode}");
+            assert!(!plain(&cw).contains("primary"), "{mode}");
+            parser.advance(&mut cw, b"\x1b[4;5Halt");
+            parser.advance(&mut cw, format!("\x1b[?{mode}l").as_bytes());
+            assert!(!cw.mode().contains(Mode::ALT_SCREEN), "{mode} leaves");
+            let text = plain(&cw);
+            assert!(
+                text.contains("primary") && !text.contains("alt"),
+                "{text:?}"
+            );
+            assert_eq!(cw.grid.cursor.pos, Pos::new(Line(3), Column(7)), "{mode}");
+        }
+    }
+
     #[test]
     fn a_screen_swap_keeps_the_vi_cursor_in_the_viewport() {
         let mut cw = make_crosswords();

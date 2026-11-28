@@ -67,6 +67,8 @@ impl PrivateMode {
             1006 => Self::Named(NamedPrivateMode::SgrMouse),
             1007 => Self::Named(NamedPrivateMode::AlternateScroll),
             1042 => Self::Named(NamedPrivateMode::UrgencyHints),
+            47 => Self::Named(NamedPrivateMode::SwapScreenLegacy),
+            1047 => Self::Named(NamedPrivateMode::SwapScreen),
             1049 => Self::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor),
             2004 => Self::Named(NamedPrivateMode::BracketedPaste),
             2026 => Self::Named(NamedPrivateMode::SyncUpdate),
@@ -124,6 +126,11 @@ pub enum NamedPrivateMode {
     SgrMouse = 1006,
     AlternateScroll = 1007,
     UrgencyHints = 1042,
+    /// The alternate screen, without saving the cursor: the cursor
+    /// moves between the screens where it is (xterm 47 and 1047; 1049
+    /// keeps one per screen).
+    SwapScreenLegacy = 47,
+    SwapScreen = 1047,
     SwapScreenAndSetRestoreCursor = 1049,
     BracketedPaste = 2004,
     /// The mode is handled automatically by [`Processor`].
