@@ -596,6 +596,17 @@ impl RenderState {
         self.display_offset
     }
 
+    /// A stable id for the row at viewport `line`: its position counted
+    /// from the first row the screen ever had, so it stays the same as
+    /// the row scrolls into the scrollback and on past rows dropped off
+    /// its end, and the next row's id is one more. Hosts key what they
+    /// keep about rows by it (command marks, selections, a remote view's
+    /// rows). The alternate screen counts its own rows; a resize that
+    /// rewraps lines renumbers them.
+    pub fn row_id(&self, line: usize) -> u64 {
+        (self.history_size - self.display_offset as i64 + line as i64).max(0) as u64
+    }
+
     /// Whether the alternate screen (full-screen TUIs) is active. Hosts
     /// use it to gate prompt-output affordances like table skins.
     pub fn alt_screen(&self) -> bool {
