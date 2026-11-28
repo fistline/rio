@@ -44,7 +44,7 @@ use rio_vt::performer::Machine;
 use rio_vt::selection::{Selection, SelectionType};
 use std::borrow::Cow;
 use std::error::Error;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(all(feature = "pty", target_os = "windows"))]
 use teletypewriter::create_pty;
@@ -410,10 +410,42 @@ pub(crate) struct Listener {
     #[cfg(feature = "pty")]
     pty_writer: Arc<Mutex<Option<corcovado::channel::Sender<Msg>>>>,
     notify_limit: Arc<Mutex<NotifyLimit>>,
+    /// Set while [`Surface::inject_history`] parses: see `restored`.
+    history: Arc<AtomicBool>,
 }
 
 impl Listener {
+    /// Output being restored rather than produced: it changes the
+    /// screen and nothing else. Replies and answers to queries are
+    /// declined (the program that asked is gone; an answer would land on
+    /// the shell as typed input), and the clipboard, the bell, the title,
+    /// notifications and the other actions are not touched. Returns
+    /// whether `event` was handled here.
+    fn restored(&self, event: &RioEvent) -> bool {
+        match event {
+            RioEvent::TerminalDamaged(_)
+            | RioEvent::Render
+            | RioEvent::RenderRoute(_)
+            | RioEvent::UpdateGraphics { .. } => false,
+            // Declined like a query this embedding does not answer, so
+            // a fence the terminal keeps for it comes down.
+            RioEvent::PtyWrite(..)
+            | RioEvent::ColorRequest(..)
+            | RioEvent::TextAreaSizeRequest(..)
+            | RioEvent::ClipboardLoad(..)
+            | RioEvent::GlyphProtocolQuery { .. }
+            | RioEvent::GlyphProtocolGraphemeQuery { .. } => {
+                self.pass_back(Cow::Borrowed(&[]));
+                true
+            }
+            _ => true,
+        }
+    }
+
     fn dispatch(&self, event: RioEvent) {
+        if self.history.load(Ordering::SeqCst) && self.restored(&event) {
+            return;
+        }
         match event {
             RioEvent::TerminalDamaged(_)
             | RioEvent::Render
@@ -750,6 +782,11 @@ pub struct Surface {
     /// mis-parsing (and so its sync buffer is allocated once, not per
     /// write).
     processor: std::sync::Mutex<Option<rio_vt::performer::handler::Processor>>,
+    /// Shared with the listener: set while history is parsed.
+    history: Arc<AtomicBool>,
+    /// The last history ended inside a sequence, which stays history
+    /// until it ends.
+    history_unfinished: AtomicBool,
     /// Sixel/iTerm2 pixels for the render states to read.
     inline_images: InlineImages,
     /// Whether the host breaks shaping runs at the cursor cell; read by
@@ -896,7 +933,9 @@ impl Surface {
             #[cfg(feature = "pty")]
             pty_writer: pty_writer.clone(),
             notify_limit: Arc::default(),
+            history: Arc::default(),
         };
+        let history = listener.history.clone();
         #[cfg(feature = "graphics")]
         let replies = listener.clone();
 
@@ -938,6 +977,8 @@ impl Surface {
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
+                history: history.clone(),
+                history_unfinished: AtomicBool::new(false),
                 inline_images,
                 cursor_shaping_break: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 delegate: engine.delegate.clone(),
@@ -978,6 +1019,8 @@ impl Surface {
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
+                history: history.clone(),
+                history_unfinished: AtomicBool::new(false),
                 inline_images,
                 cursor_shaping_break: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 channel,
@@ -1641,13 +1684,27 @@ impl Surface {
     ///
     /// The parser is persistent: an escape sequence split across two
     /// calls resumes where it left off, exactly like PTY chunking.
-    pub fn inject_output(&self, bytes: &[u8]) {
+    pub fn inject_output(&self, mut bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
         let mut guard = self.processor.lock().unwrap();
         let processor = guard.get_or_insert_with(Default::default);
         let mut term = self.terminal.lock();
+        if self.history_unfinished.load(Ordering::SeqCst) {
+            // Finish the sequence the history left open as history, one
+            // byte at a time so not a byte past its end is muted.
+            self.set_history(&mut term, true);
+            let mut at = 0;
+            while at < bytes.len() && !processor.is_idle() {
+                processor.advance(&mut *term, &bytes[at..at + 1]);
+                at += 1;
+            }
+            self.set_history(&mut term, false);
+            self.history_unfinished
+                .store(!processor.is_idle(), Ordering::SeqCst);
+            bytes = &bytes[at..];
+        }
         processor.advance(&mut *term, bytes);
         // With a PTY, the replies these bytes produce go to its writer
         // thread as the parser produces them, in their place among
@@ -1657,6 +1714,36 @@ impl Surface {
         if term.peek_damage_event().is_some() {
             term.request_render();
         }
+    }
+
+    /// Like [`Self::inject_output`], for saved output being restored (a
+    /// reattach, a restart): the screen and scrollback come back, but
+    /// none of what the output did when it was live happens again. The
+    /// replies its queries asked for (DSR, DA, DECRQM, XTVERSION, color
+    /// and clipboard queries) are not sent, and OSC 52 clipboard stores,
+    /// the bell, title changes, notifications and the other actions do
+    /// not reach the delegate. A sequence the history leaves unfinished
+    /// stays history until it ends, in a later `inject_output`.
+    pub fn inject_history(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let mut guard = self.processor.lock().unwrap();
+        let processor = guard.get_or_insert_with(Default::default);
+        let mut term = self.terminal.lock();
+        self.set_history(&mut term, true);
+        processor.advance(&mut *term, bytes);
+        self.set_history(&mut term, false);
+        self.history_unfinished
+            .store(!processor.is_idle(), Ordering::SeqCst);
+        if term.peek_damage_event().is_some() {
+            term.request_render();
+        }
+    }
+
+    fn set_history(&self, term: &mut Crosswords<Listener>, on: bool) {
+        self.history.store(on, Ordering::SeqCst);
+        term.set_replies_muted(on);
     }
 
     /// Plain-text URL under a viewport cell, with the run to underline on

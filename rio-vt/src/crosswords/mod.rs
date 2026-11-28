@@ -539,6 +539,9 @@ where
     /// using one reply as a fence for another sees them in the order
     /// it asked.
     ui_queries_pending: u32,
+    /// While set, replies are dropped instead of written; see
+    /// [`Self::set_replies_muted`].
+    replies_muted: bool,
     tabs: TabStops,
     event_proxy: U,
     pub selection: Option<Selection>,
@@ -668,6 +671,7 @@ impl<U: EventListener> Crosswords<U> {
             reply_sink: None,
             default_colors: None,
             ui_queries_pending: 0,
+            replies_muted: false,
             event_proxy,
             colors: term_colors,
             title: String::from(""),
@@ -1372,6 +1376,15 @@ impl<U: EventListener> Crosswords<U> {
         self.reply_sink = sink;
     }
 
+    /// Drop the replies the parser makes instead of writing them, for
+    /// output that is being restored rather than produced: the program
+    /// that asked is gone, so an answer would land on the shell as
+    /// typed input. Without a reply sink, replies are events either way
+    /// and the owner of the terminal drops them.
+    pub fn set_replies_muted(&mut self, muted: bool) {
+        self.replies_muted = muted;
+    }
+
     /// The configured palette, for answering color queries here; see
     /// `dynamic_color_sequence`. Set at creation and whenever the
     /// configuration changes it.
@@ -1388,6 +1401,7 @@ impl<U: EventListener> Crosswords<U> {
     /// the meantime overtakes it.
     fn reply(&mut self, text: String) {
         match &self.reply_sink {
+            Some(_) if self.replies_muted && self.ui_queries_pending == 0 => {}
             Some(sink) if self.ui_queries_pending == 0 => sink(text),
             Some(_) => {
                 self.ui_query_sent();
@@ -13786,6 +13800,40 @@ mod tests {
         assert_eq!(renders(&events), 1, "a UI scroll asks for its render");
         cw.scroll_display(Scroll::Delta(0));
         assert_eq!(renders(&events), 1, "an unmoved viewport asks nothing");
+    }
+
+    // Muted replies never reach the reply sink, and replies come back
+    // once unmuted.
+    #[test]
+    fn muted_replies_are_dropped_not_sunk() {
+        let (mut cw, _events) = make_crosswords_with_events(4);
+        let sunk = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        cw.set_reply_sink(Some(ReplySink(Box::new({
+            let sunk = std::sync::Arc::clone(&sunk);
+            move |reply| sunk.lock().unwrap().push(reply)
+        }))));
+        let mut parser = crate::performer::handler::Processor::default();
+        cw.set_replies_muted(true);
+        parser.advance(&mut cw, b"\x1b[6n\x1b[c\x1b[>q");
+        assert!(sunk.lock().unwrap().is_empty(), "muted: nothing written");
+        cw.set_replies_muted(false);
+        parser.advance(&mut cw, b"\x1b[6n");
+        assert_eq!(*sunk.lock().unwrap(), vec!["\x1b[1;1R".to_string()]);
+    }
+
+    #[test]
+    fn processor_is_idle_only_between_sequences() {
+        let (mut cw, _events) = make_crosswords_with_events(4);
+        let mut parser = crate::performer::handler::Processor::default();
+        assert!(parser.is_idle());
+        parser.advance(&mut cw, b"\x1b[6");
+        assert!(!parser.is_idle(), "inside a CSI");
+        parser.advance(&mut cw, b"n\x1b]52;c;YQ");
+        assert!(!parser.is_idle(), "inside an OSC");
+        parser.advance(&mut cw, b"==\x07");
+        assert!(parser.is_idle());
+        parser.advance(&mut cw, &"\u{d55c}".as_bytes()[..1]);
+        assert!(!parser.is_idle(), "inside a UTF-8 character");
     }
 
     // A query only the owner answers fences the replies behind it until

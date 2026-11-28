@@ -583,6 +583,13 @@ impl Processor {
         let mut performer = Performer::new(&mut self.state, handler);
         self.parser.advance(&mut performer, bytes);
     }
+
+    /// True when the parser is between sequences: no escape sequence,
+    /// control string or UTF-8 character is waiting for more bytes.
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        self.parser.is_ground()
+    }
 }
 
 struct Performer<'a, H: Handler> {
