@@ -1297,6 +1297,14 @@ impl Surface {
     /// program sends costs nothing past parsing it.
     pub fn set_images_enabled(&self, enabled: bool) {
         self.terminal.lock().set_images_enabled(enabled);
+
+    /// How many rows of scrollback the primary screen keeps, changed at
+    /// runtime (a host that moves older rows elsewhere, or shrinks idle
+    /// sessions). Rows past a smaller limit are dropped oldest first and
+    /// count as evicted, so row ids carry on. Applies to the primary
+    /// screen also while the alternate one is up.
+    pub fn set_scrollback(&self, lines: usize) {
+        self.terminal.lock().set_scrollback_limit(lines);
     }
 
     pub fn set_grapheme_clustering(&self, enabled: bool) {
