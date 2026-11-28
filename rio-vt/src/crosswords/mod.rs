@@ -740,6 +740,20 @@ impl<U: EventListener> Crosswords<U> {
         self.glyph_formats = formats;
     }
 
+    /// Change how many rows the primary screen keeps above the viewport
+    /// (the alternate screen keeps none), whichever screen is up. Rows
+    /// past a smaller limit are dropped from the oldest end and counted
+    /// as evicted, so row numbering ([`Self::lines_evicted`]) carries on
+    /// unbroken; a larger limit allocates nothing until rows arrive.
+    pub fn set_scrollback_limit(&mut self, lines: usize) {
+        if self.mode.contains(Mode::ALT_SCREEN) {
+            self.inactive_grid.update_history(lines);
+        } else {
+            self.grid.update_history(lines);
+        }
+        self.mark_fully_damaged();
+    }
+
     pub fn set_grapheme_clustering(&mut self, enabled: bool) {
         self.grapheme_clustering_default = enabled;
         self.mode.set(Mode::GRAPHEME_CLUSTER, enabled);
