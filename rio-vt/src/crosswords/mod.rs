@@ -760,6 +760,7 @@ impl<U: EventListener> Crosswords<U> {
         if !enabled {
             self.graphics.sixel_parser = None;
         }
+    }
 
     /// Change how many rows the primary screen keeps above the viewport
     /// (the alternate screen keeps none), whichever screen is up. Rows

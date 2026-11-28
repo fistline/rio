@@ -1285,11 +1285,6 @@ impl Surface {
         self.terminal.lock().set_default_colors(colors);
     }
 
-    /// Configure the default for grapheme cluster processing (DEC
-    /// private mode 2027). On by default; embedders whose renderers
-    /// assume legacy wcwidth cell layout can turn it off. Applied
-    /// immediately and restored by RIS; a program's DECSET/DECRST
-    /// still wins at runtime.
     /// Accept inline images (sixel, kitty graphics, iTerm2 files), the
     /// default, or not. A host whose renderer draws no images turns them
     /// off: the terminal then keeps no pixels and tells programs it has
@@ -1297,6 +1292,7 @@ impl Surface {
     /// program sends costs nothing past parsing it.
     pub fn set_images_enabled(&self, enabled: bool) {
         self.terminal.lock().set_images_enabled(enabled);
+    }
 
     /// How many rows of scrollback the primary screen keeps, changed at
     /// runtime (a host that moves older rows elsewhere, or shrinks idle
@@ -1307,6 +1303,11 @@ impl Surface {
         self.terminal.lock().set_scrollback_limit(lines);
     }
 
+    /// Configure the default for grapheme cluster processing (DEC
+    /// private mode 2027). On by default; embedders whose renderers
+    /// assume legacy wcwidth cell layout can turn it off. Applied
+    /// immediately and restored by RIS; a program's DECSET/DECRST
+    /// still wins at runtime.
     pub fn set_grapheme_clustering(&self, enabled: bool) {
         self.terminal.lock().set_grapheme_clustering(enabled);
     }
