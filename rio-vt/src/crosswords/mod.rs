@@ -2732,6 +2732,36 @@ impl<U: EventListener> Crosswords<U> {
         }
     }
 
+    /// Copy `count` grid rows starting at `start` (negative lines are
+    /// scrollback, as in `grid[Line]`) into `dst`, with their styles and
+    /// extras, the way [`Self::snapshot_visible`] copies the viewport,
+    /// but leaving the damage and every row's dirty bit alone: it reads
+    /// rows for a host that shows scrollback somewhere else, alongside a
+    /// renderer that still needs the damage. `start..start + count` must
+    /// lie within the scrollback and the screen.
+    pub fn snapshot_lines(
+        &self,
+        start: Line,
+        count: usize,
+        dst: &mut Vec<Row<Square>>,
+        row_styles: &mut Vec<Vec<crate::crosswords::style::Style>>,
+        extras: &mut rustc_hash::FxHashMap<u16, crate::crosswords::square::Extras>,
+    ) {
+        dst.truncate(count);
+        row_styles.resize_with(count, Vec::new);
+        extras.clear();
+        for i in 0..count {
+            let src = &self.grid[Line(start.0 + i as i32)];
+            match dst.get_mut(i) {
+                Some(row) => row.copy_from(src),
+                None => dst.push(src.clone()),
+            }
+            dst[i].dirty = true;
+            self.grid.resolve_row_styles(src, &mut row_styles[i]);
+            self.refresh_row_extras(src, extras);
+        }
+    }
+
     /// Insert (overwriting) every extras id referenced by `row`'s
     /// cells into `extras`. Overwrite semantics are deliberate — when
     /// Live slots are immutable under interning (writers copy-on-

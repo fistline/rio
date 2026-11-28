@@ -225,6 +225,9 @@ pub struct RenderState {
     display_offset: usize,
     selection: Option<ViewportSelection>,
     history_size: i64,
+    /// Set by [`Self::update_rows`]: the id of the first row held, which
+    /// are then not the viewport's.
+    rows_from: Option<u64>,
     alt_screen: bool,
     /// Every image placement on the active screen (kitty direct
     /// overlays and virtual placeholder runs, sixel/iTerm2 images),
@@ -278,6 +281,7 @@ impl RenderState {
             display_offset: 0,
             selection: None,
             history_size: 0,
+            rows_from: None,
             alt_screen: false,
             images: Vec::new(),
             images_scratch: Vec::new(),
@@ -302,7 +306,9 @@ impl RenderState {
         }
         // An update with nothing reported copies nothing: the snapshot
         // still picks up any row marked since the last report.
-        let damage = if self.rows.is_empty() {
+        // Back from reading other rows: the held rows are not the
+        // viewport's, so all of it is copied again.
+        let damage = if self.rows.is_empty() || self.rows_from.take().is_some() {
             TerminalDamage::Full
         } else {
             term.peek_damage_event().unwrap_or(TerminalDamage::Noop)
@@ -604,7 +610,47 @@ impl RenderState {
     /// rows). The alternate screen counts its own rows; a resize that
     /// rewraps lines renumbers them.
     pub fn row_id(&self, line: usize) -> u64 {
-        (self.history_size - self.display_offset as i64 + line as i64).max(0) as u64
+        match self.rows_from {
+            Some(first) => first + line as u64,
+            None => (self.history_size - self.display_offset as i64 + line as i64).max(0)
+                as u64,
+        }
+    }
+
+    /// Fill this state with the rows whose [`Self::row_id`]s are
+    /// `first_id..first_id + count`, wherever they are now (scrollback or
+    /// screen), instead of the viewport; [`Self::rows`], [`Self::style_at`],
+    /// [`Self::cluster_of`], [`Self::link_at`] and [`Self::row_id`] then
+    /// read them. Ids no longer kept (evicted) or not written yet are left
+    /// out, so the range returned, the ids actually filled, may be
+    /// shorter or empty.
+    ///
+    /// Unlike [`Self::update`] this consumes no damage and clears no
+    /// dirty bit, so a host keeps one render state for the live viewport
+    /// and another for reading scrollback on request (a remote view
+    /// scrolled back, a search hit, a command block). Rows of the active
+    /// screen only: while the alternate screen is up, its own rows. The
+    /// cursor, selection and images are those of the last
+    /// [`Self::update`]; a later `update` returns to the viewport.
+    pub fn update_rows(&mut self, first_id: u64, count: usize) -> std::ops::Range<u64> {
+        let term = self.terminal.lock();
+        let base = term.lines_evicted() + term.history_size() as u64;
+        let oldest = term.lines_evicted();
+        let end_of_screen = base + term.screen_lines() as u64;
+        let start = first_id.clamp(oldest, end_of_screen);
+        let end = first_id
+            .saturating_add(count as u64)
+            .clamp(start, end_of_screen);
+        term.snapshot_lines(
+            rio_vt::crosswords::pos::Line((start as i64 - base as i64) as i32),
+            (end - start) as usize,
+            &mut self.rows,
+            &mut self.row_styles,
+            &mut self.extras,
+        );
+        self.columns = term.grid.columns();
+        self.rows_from = Some(start);
+        start..end
     }
 
     /// Whether the alternate screen (full-screen TUIs) is active. Hosts

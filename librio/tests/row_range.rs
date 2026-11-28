@@ -1,0 +1,81 @@
+// RenderState::update_rows reads rows by id out of the scrollback and the
+// screen without consuming the damage another render state draws from.
+#![cfg(not(feature = "pty"))]
+use librio::{Engine, RenderState, SurfaceDelegate, SurfaceDesc, SurfaceId};
+use std::sync::Arc;
+
+struct Quiet;
+impl SurfaceDelegate for Quiet {
+    fn wakeup(&self, _: SurfaceId) {}
+}
+
+fn surface(scrollback: usize) -> librio::Surface {
+    let desc = SurfaceDesc {
+        cols: 10,
+        rows: 3,
+        scrollback,
+        ..SurfaceDesc::default()
+    };
+    Engine::new(Arc::new(Quiet)).create_surface(&desc).unwrap()
+}
+
+#[test]
+fn rows_are_read_by_id_across_scrollback_and_screen() {
+    let s = surface(100);
+    s.inject_output(b"r0");
+    for n in 1..10 {
+        s.inject_output(format!("\r\n\x1b[1mr{n}\x1b[0m").as_bytes());
+    }
+    let mut rows = RenderState::new(&s);
+    // r0..r6 are scrollback, r7..r9 the screen; read across the edge.
+    assert_eq!(rows.update_rows(5, 4), 5..9);
+    let text: Vec<String> = (0..rows.lines()).map(|l| rows.text_row(l)).collect();
+    assert_eq!(text, ["r5", "r6", "r7", "r8"]);
+    assert_eq!((rows.row_id(0), rows.row_id(3)), (5, 8));
+    let square = *rows.square(1, 0).unwrap();
+    assert!(rows
+        .style_at(1, 0, &square)
+        .flags
+        .contains(librio::StyleFlags::BOLD));
+
+    // Past the end and before the start are left out.
+    assert_eq!(rows.update_rows(8, 10), 8..10);
+    assert_eq!(rows.lines(), 2);
+    assert_eq!(rows.update_rows(42, 3), 10..10);
+    assert_eq!(rows.lines(), 0);
+}
+
+#[test]
+fn evicted_rows_are_left_out() {
+    let s = surface(4);
+    s.inject_output(b"r0");
+    for n in 1..20 {
+        s.inject_output(format!("\r\nr{n}").as_bytes());
+    }
+    // 3 screen rows + 4 kept: r13..r19 remain.
+    let mut rows = RenderState::new(&s);
+    assert_eq!(rows.update_rows(0, 15), 13..15);
+    assert_eq!(rows.text_row(0), "r13");
+}
+
+#[test]
+fn reading_rows_leaves_the_live_damage_to_the_viewport_state() {
+    let s = surface(100);
+    let mut live = RenderState::new(&s);
+    let mut rows = RenderState::new(&s);
+    s.inject_output(b"a\r\nb\r\nc\r\nd");
+    live.update();
+    live.reset_dirty();
+    s.inject_output(b"\x1b[1;1Hz");
+    rows.update_rows(0, 4);
+    live.update();
+    assert!(live.row_dirty(0), "the write is still damage for the viewport");
+    assert!(!live.row_dirty(1));
+    assert_eq!(live.text_row(0), "z");
+    assert_eq!(live.row_id(0), 1, "viewport ids unchanged");
+    // And the reading state returns to the viewport on update.
+    rows.update();
+    assert_eq!(rows.lines(), 3);
+    assert_eq!(rows.text_row(0), "z");
+    assert_eq!(rows.row_id(0), 1);
+}
