@@ -17,13 +17,13 @@ fn surface() -> librio::Surface {
 }
 
 #[test]
-fn mode_bits_name_each_mouse_and_focus_mode() {
+fn input_mode_bits_name_each_mouse_and_focus_mode() {
     let s = surface();
     // Alternate scroll is on by default (as in xterm's `alternateScroll`
     // resource); take it off so each case is read on its own.
-    assert_eq!(s.mode_bits(), 1 << 5);
+    assert_eq!(s.input_mode_bits(), 1 << 5);
     s.inject_output(b"\x1b[?1007l");
-    assert_eq!(s.mode_bits(), 0);
+    assert_eq!(s.input_mode_bits(), 0);
     let cases: &[(&[u8], &[u8], u32)] = &[
         (b"\x1b[?1004h", b"\x1b[?1004l", 1 << 4),
         (b"\x1b[?1007h", b"\x1b[?1007l", 1 << 5),
@@ -37,9 +37,44 @@ fn mode_bits_name_each_mouse_and_focus_mode() {
     ];
     for (on, off, bits) in cases {
         s.inject_output(on);
-        assert_eq!(s.mode_bits(), *bits, "{:?}", String::from_utf8_lossy(on));
+        assert_eq!(
+            s.input_mode_bits(),
+            *bits,
+            "{:?}",
+            String::from_utf8_lossy(on)
+        );
         s.inject_output(off);
-        assert_eq!(s.mode_bits(), 0, "{:?}", String::from_utf8_lossy(off));
+        assert_eq!(s.input_mode_bits(), 0, "{:?}", String::from_utf8_lossy(off));
+    }
+}
+
+// mode_bits keeps its four bits, whatever else is on, so a host that
+// compares it whole (as librio's own mode_bits_track_private_modes does)
+// reads the same value it read before the input modes were named.
+#[test]
+fn mode_bits_stay_the_four_original_bits() {
+    let s = surface();
+    // Alternate scroll is on by default; it is not one of the four.
+    assert_eq!(s.mode_bits(), 0);
+    s.inject_output(b"\x1b[?1004h\x1b=\x1b[?1006h\x1b[?1005h");
+    assert_eq!(s.mode_bits(), 0);
+    for on in [
+        &b"\x1b[?9h"[..],
+        b"\x1b[?1000h",
+        b"\x1b[?1002h",
+        b"\x1b[?1003h",
+    ] {
+        s.inject_output(on);
+        assert_eq!(s.mode_bits(), 1, "{:?}", String::from_utf8_lossy(on));
+    }
+    s.inject_output(b"\x1b[?1h\x1b[?1049h\x1b[?2004h");
+    assert_eq!(s.mode_bits(), 0b1111);
+    // The modes it leaves out are still on, read through input_mode_bits.
+    let input = s.input_mode_bits();
+    assert_eq!(input & 0b1111, 0b1111);
+    // SGR (11) gave way to UTF-8 (12), and each mouse mode to the next.
+    for bit in [4, 5, 6, 10, 12] {
+        assert_ne!(input & (1 << bit), 0, "bit {bit}");
     }
 }
 
