@@ -363,6 +363,14 @@ bool rio_surface_paste_is_safe(const rio_surface_t *surface, const char *bytes,
  * reporting, bit 1 application cursor keys, bit 2 alternate screen, bit 3
  * bracketed paste. */
 uint32_t rio_surface_mode_bits(const rio_surface_t *surface);
+/* Every input mode, for a host that decides which pointer and focus events
+ * to send: bits 0-3 as rio_surface_mode_bits (bit 0 is any of bits 7-10),
+ * bit 4 focus events (1004), bit 5 alternate scroll (1007, on by default),
+ * bit 6 application keypad, bit 7 X10 mouse (9), bit 8 button presses
+ * (1000), bit 9 drag (1002), bit 10 any motion (1003), bit 11 SGR
+ * coordinates (1006), bit 12 UTF-8 coordinates (1005). Higher bits are
+ * reserved: test bits, don't compare the value whole. */
+uint32_t rio_surface_input_mode_bits(const rio_surface_t *surface);
 /* Returns true when the event was consumed and encoded to the PTY. */
 bool rio_surface_key(rio_surface_t *surface, const rio_key_event_s *event);
 /* Whether the surface has keyboard focus. A change is reported to a program

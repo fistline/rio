@@ -1196,16 +1196,26 @@ impl Surface {
 
     /// A stable, C-friendly view of the terminal modes an embedder needs
     /// for input decisions it makes on its own (touch scrolling, key bars).
-    /// Bit 0 mouse reporting (any of the modes in bits 7-10), bit 1
-    /// application cursor keys, bit 2 alternate screen, bit 3 bracketed
-    /// paste, bit 4 focus events (1004), bit 5 alternate scroll (1007),
-    /// bit 6 application keypad, bit 7 X10 mouse (9), bit 8 button
-    /// presses (1000), bit 9 drag (1002), bit 10 any motion (1003),
-    /// bit 11 SGR coordinates (1006), bit 12 UTF-8 coordinates (1005).
-    /// A host that draws the screen somewhere else (another process, a
-    /// web view) reads these to know which pointer events are worth
-    /// sending at all.
+    /// Bit 0 mouse reporting, bit 1 application cursor keys, bit 2
+    /// alternate screen, bit 3 bracketed paste. No other bit is ever set,
+    /// so a host may compare the value whole; [`Self::input_mode_bits`]
+    /// names the modes behind bit 0 and the rest of the input modes.
     pub fn mode_bits(&self) -> u32 {
+        self.input_mode_bits() & 0b1111
+    }
+
+    /// Every input mode a host that draws the screen somewhere else
+    /// (another process, a web view) needs to know which pointer and
+    /// focus events are worth sending at all. Bits 0-3 are those of
+    /// [`Self::mode_bits`]: bit 0 mouse reporting (any of the modes in
+    /// bits 7-10), bit 1 application cursor keys, bit 2 alternate screen,
+    /// bit 3 bracketed paste. Then bit 4 focus events (1004), bit 5
+    /// alternate scroll (1007, on by default), bit 6 application keypad,
+    /// bit 7 X10 mouse (9), bit 8 button presses (1000), bit 9 drag
+    /// (1002), bit 10 any motion (1003), bit 11 SGR coordinates (1006),
+    /// bit 12 UTF-8 coordinates (1005). Bits above 12 are reserved for
+    /// more modes, so test bits rather than comparing the value whole.
+    pub fn input_mode_bits(&self) -> u32 {
         let mode = self.terminal.lock().mode();
         let mut bits = 0;
         for (bit, flag) in [

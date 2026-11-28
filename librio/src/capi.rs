@@ -1015,6 +1015,17 @@ pub unsafe extern "C" fn rio_surface_mode_bits(surface: *const Surface) -> u32 {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rio_surface_input_mode_bits(surface: *const Surface) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if surface.is_null() {
+            return 0;
+        }
+        unsafe { &*surface }.input_mode_bits()
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rio_surface_set_focus(surface: *mut Surface, focused: bool) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if surface.is_null() {
