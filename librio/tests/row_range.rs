@@ -69,7 +69,10 @@ fn reading_rows_leaves_the_live_damage_to_the_viewport_state() {
     s.inject_output(b"\x1b[1;1Hz");
     rows.update_rows(0, 4);
     live.update();
-    assert!(live.row_dirty(0), "the write is still damage for the viewport");
+    assert!(
+        live.row_dirty(0),
+        "the write is still damage for the viewport"
+    );
     assert!(!live.row_dirty(1));
     assert_eq!(live.text_row(0), "z");
     assert_eq!(live.row_id(0), 1, "viewport ids unchanged");
