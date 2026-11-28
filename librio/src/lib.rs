@@ -1290,6 +1290,15 @@ impl Surface {
     /// assume legacy wcwidth cell layout can turn it off. Applied
     /// immediately and restored by RIS; a program's DECSET/DECRST
     /// still wins at runtime.
+    /// Accept inline images (sixel, kitty graphics, iTerm2 files), the
+    /// default, or not. A host whose renderer draws no images turns them
+    /// off: the terminal then keeps no pixels and tells programs it has
+    /// none (DA1 without sixel, kitty graphics unanswered), so an image a
+    /// program sends costs nothing past parsing it.
+    pub fn set_images_enabled(&self, enabled: bool) {
+        self.terminal.lock().set_images_enabled(enabled);
+    }
+
     pub fn set_grapheme_clustering(&self, enabled: bool) {
         self.terminal.lock().set_grapheme_clustering(enabled);
     }

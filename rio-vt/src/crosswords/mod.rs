@@ -609,6 +609,9 @@ where
     /// Glyph Protocol payload formats accepted; see
     /// [`Self::set_glyph_formats`].
     glyph_formats: &'static [crate::ansi::glyph_protocol::GlyphFormat],
+    /// Whether inline images (sixel, kitty graphics, iTerm2 OSC 1337
+    /// files) are accepted; see [`Self::set_images_enabled`].
+    images_enabled: bool,
 
     /// When the running shell command started its output (OSC 133 `C`),
     /// so `D` can report how long it ran. `None` between commands.
@@ -703,6 +706,7 @@ impl<U: EventListener> Crosswords<U> {
             program_status_seen: false,
             glyph_grapheme_query: false,
             glyph_formats: crate::ansi::glyph_protocol::GlyphFormat::ALL,
+            images_enabled: true,
             command_started_at: None,
             modify_other_keys: 0,
             keyboard_mode_stack: Default::default(),
@@ -742,6 +746,20 @@ impl<U: EventListener> Crosswords<U> {
         formats: &'static [crate::ansi::glyph_protocol::GlyphFormat],
     ) {
         self.glyph_formats = formats;
+    }
+
+    /// Accept inline images (sixel, kitty graphics, iTerm2 OSC 1337
+    /// files), the default, or not. Off, the terminal keeps no pixels and
+    /// says it has none: DA1 drops the sixel attribute, a sixel DCS and an
+    /// iTerm2 file are parsed past and dropped, and kitty graphics
+    /// commands go unanswered, as from a terminal without them. For a
+    /// host whose renderer draws no images, where every image a program
+    /// sends would be memory held for nothing.
+    pub fn set_images_enabled(&mut self, enabled: bool) {
+        self.images_enabled = enabled;
+        if !enabled {
+            self.graphics.sixel_parser = None;
+        }
     }
 
     pub fn set_grapheme_clustering(&mut self, enabled: bool) {
@@ -4745,8 +4763,12 @@ impl<U: EventListener> Handler for Crosswords<U> {
                 // 62: VT220, 4: sixel, 6: selective erase, 22: ANSI
                 // color, 52: clipboard access via OSC 52 (probed by
                 // tcell and others before enabling clipboard writes).
-                let text = String::from("\x1b[?62;4;6;22;52c");
-                self.reply(text);
+                let text = if self.images_enabled {
+                    "\x1b[?62;4;6;22;52c"
+                } else {
+                    "\x1b[?62;6;22;52c"
+                };
+                self.reply(text.to_string());
             }
             Some('>') => {
                 trace!("Reporting secondary device attributes");
@@ -5411,6 +5433,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
     #[inline]
     fn sixel_graphic_start(&mut self, params: &Params) {
+        if !self.images_enabled {
+            return;
+        }
         let palette = self.graphics.sixel_shared_palette.take();
         self.graphics.sixel_parser = Some(Box::new(sixel::Parser::new(params, palette)));
     }
@@ -5468,6 +5493,10 @@ impl<U: EventListener> Handler for Crosswords<U> {
         );
         let cell_width = self.graphics.cell_width as usize;
         let cell_height = self.graphics.cell_height as usize;
+
+        if !self.images_enabled {
+            return;
+        }
 
         // Headless embedders never report cell dimensions; without this
         // guard the row-fill loop below would `step_by(0)` and panic.
@@ -6318,7 +6347,8 @@ impl<U: EventListener> Handler for Crosswords<U> {
     fn kitty_chunking_state_mut(
         &mut self,
     ) -> Option<&mut crate::ansi::kitty_graphics_protocol::KittyGraphicsState> {
-        Some(&mut self.graphics.kitty_chunking_state)
+        self.images_enabled
+            .then_some(&mut self.graphics.kitty_chunking_state)
     }
 }
 
