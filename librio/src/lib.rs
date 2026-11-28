@@ -21,7 +21,7 @@ pub use rio_vt::ansi::glyph_protocol::GlyphFormat;
 pub use rio_vt::clipboard::ClipboardType;
 pub use rio_vt::config::colors::term::{List as ColorList, TermColors};
 pub use rio_vt::config::colors::{AnsiColor, ColorRgb, NamedColor};
-pub use rio_vt::crosswords::grid::row::Row;
+pub use rio_vt::crosswords::grid::row::{Row, SemanticPrompt};
 pub use rio_vt::crosswords::pos::Column;
 pub use rio_vt::crosswords::square::{Extras, Square};
 pub use rio_vt::crosswords::style::{Style, StyleFlags};

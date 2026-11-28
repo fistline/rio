@@ -1,7 +1,9 @@
 // RenderState::row_id stays with a row as it scrolls into the scrollback
 // and past rows evicted from it, and while the view is scrolled back.
 #![cfg(not(feature = "pty"))]
-use librio::{Engine, RenderState, SurfaceDelegate, SurfaceDesc, SurfaceId};
+use librio::{
+    Engine, RenderState, SemanticPrompt, SurfaceDelegate, SurfaceDesc, SurfaceId,
+};
 use std::sync::Arc;
 
 struct Quiet;
@@ -41,4 +43,19 @@ fn a_row_keeps_its_id_through_scrollback_and_eviction() {
     state.update();
     assert_eq!(state.text_row(0), "r18");
     assert_eq!(state.row_id(0), 18);
+}
+
+#[test]
+fn a_prompt_mark_is_found_by_row_id() {
+    let surface = Engine::new(Arc::new(Quiet))
+        .create_surface(&SurfaceDesc::default())
+        .unwrap();
+    let mut state = RenderState::new(&surface);
+    surface.inject_output(b"out\r\n\x1b]133;A\x07$ ls\r\n");
+    state.update();
+    let marked: Vec<u64> = (0..state.lines())
+        .filter(|&line| state.rows()[line].semantic_prompt == SemanticPrompt::Prompt)
+        .map(|line| state.row_id(line))
+        .collect();
+    assert_eq!(marked, vec![1]);
 }
