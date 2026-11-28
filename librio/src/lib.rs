@@ -1167,24 +1167,65 @@ impl Surface {
 
     /// A stable, C-friendly view of the terminal modes an embedder needs
     /// for input decisions it makes on its own (touch scrolling, key bars).
-    /// Bit 0 mouse reporting, bit 1 application cursor keys, bit 2
-    /// alternate screen, bit 3 bracketed paste.
+    /// Bit 0 mouse reporting (any of the modes in bits 7-10), bit 1
+    /// application cursor keys, bit 2 alternate screen, bit 3 bracketed
+    /// paste, bit 4 focus events (1004), bit 5 alternate scroll (1007),
+    /// bit 6 application keypad, bit 7 X10 mouse (9), bit 8 button
+    /// presses (1000), bit 9 drag (1002), bit 10 any motion (1003),
+    /// bit 11 SGR coordinates (1006), bit 12 UTF-8 coordinates (1005).
+    /// A host that draws the screen somewhere else (another process, a
+    /// web view) reads these to know which pointer events are worth
+    /// sending at all.
     pub fn mode_bits(&self) -> u32 {
         let mode = self.terminal.lock().mode();
         let mut bits = 0;
+        for (bit, flag) in [
+            (1 << 1, Mode::APP_CURSOR),
+            (1 << 2, Mode::ALT_SCREEN),
+            (1 << 3, Mode::BRACKETED_PASTE),
+            (1 << 4, Mode::FOCUS_IN_OUT),
+            (1 << 5, Mode::ALTERNATE_SCROLL),
+            (1 << 6, Mode::APP_KEYPAD),
+            (1 << 7, Mode::MOUSE_REPORT_X10),
+            (1 << 8, Mode::MOUSE_REPORT_CLICK),
+            (1 << 9, Mode::MOUSE_DRAG),
+            (1 << 10, Mode::MOUSE_MOTION),
+            (1 << 11, Mode::SGR_MOUSE),
+            (1 << 12, Mode::UTF8_MOUSE),
+        ] {
+            if mode.contains(flag) {
+                bits |= bit;
+            }
+        }
         if mode.intersects(Mode::MOUSE_MODE) {
             bits |= 1;
         }
-        if mode.contains(Mode::APP_CURSOR) {
-            bits |= 1 << 1;
-        }
-        if mode.contains(Mode::ALT_SCREEN) {
-            bits |= 1 << 2;
-        }
-        if mode.contains(Mode::BRACKETED_PASTE) {
-            bits |= 1 << 3;
-        }
         bits
+    }
+
+    /// The window title the program last set (OSC 0/2, or popped off the
+    /// title stack), empty when it set none. The title is also reported
+    /// as [`Action::SetTitle`] when it changes; this is for a host that
+    /// needs it without having seen that action, such as one that just
+    /// restored the screen with [`Self::inject_history`], which reports
+    /// nothing.
+    pub fn title(&self) -> String {
+        self.terminal.lock().title.clone()
+    }
+
+    /// Whether the parser for host-injected output is between sequences:
+    /// everything given to [`Self::inject_output`] and
+    /// [`Self::inject_history`] so far ended outside an escape sequence
+    /// (or a UTF-8 character). A host that keeps the output it injects,
+    /// to restore it later, may cut the kept stream only where this was
+    /// true: a restore that starts inside a sequence prints its tail as
+    /// text.
+    pub fn parser_idle(&self) -> bool {
+        self.processor
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|processor| processor.is_idle())
     }
 
     /// Whether alt acts as meta, prefixing with ESC, instead of letting the
