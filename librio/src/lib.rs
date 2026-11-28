@@ -1172,11 +1172,6 @@ impl Surface {
         }
     }
 
-    /// Configure the default for grapheme cluster processing (DEC
-    /// private mode 2027). On by default; embedders whose renderers
-    /// assume legacy wcwidth cell layout can turn it off. Applied
-    /// immediately and restored by RIS; a program's DECSET/DECRST
-    /// still wins at runtime.
     /// How many rows of scrollback the primary screen keeps, changed at
     /// runtime (a host that moves older rows elsewhere, or shrinks idle
     /// sessions). Rows past a smaller limit are dropped oldest first and
@@ -1186,6 +1181,11 @@ impl Surface {
         self.terminal.lock().set_scrollback_limit(lines);
     }
 
+    /// Configure the default for grapheme cluster processing (DEC
+    /// private mode 2027). On by default; embedders whose renderers
+    /// assume legacy wcwidth cell layout can turn it off. Applied
+    /// immediately and restored by RIS; a program's DECSET/DECRST
+    /// still wins at runtime.
     pub fn set_grapheme_clustering(&self, enabled: bool) {
         self.terminal.lock().set_grapheme_clustering(enabled);
     }
