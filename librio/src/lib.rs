@@ -19,7 +19,7 @@ pub use rio_graphics::{
 };
 pub use rio_vt::ansi::glyph_protocol::GlyphFormat;
 pub use rio_vt::clipboard::ClipboardType;
-pub use rio_vt::config::colors::term::TermColors;
+pub use rio_vt::config::colors::term::{List as ColorList, TermColors};
 pub use rio_vt::config::colors::{AnsiColor, ColorRgb, NamedColor};
 pub use rio_vt::crosswords::grid::row::Row;
 pub use rio_vt::crosswords::pos::Column;
@@ -1213,6 +1213,16 @@ impl Surface {
         if let Some(report) = terminal.set_focus(focused) {
             self.send(report.as_bytes());
         }
+    }
+
+    /// The palette the host draws with (foreground, background, cursor
+    /// and the 256 indexed colors), so a program asking for a color
+    /// (OSC 10/11/12 and OSC 4 with `?`) is answered with it. Until a
+    /// palette is given those queries go unanswered. A color the program
+    /// set itself is reported over the palette's. Set it again whenever
+    /// the host's theme changes.
+    pub fn set_default_colors(&self, colors: ColorList) {
+        self.terminal.lock().set_default_colors(colors);
     }
 
     /// Configure the default for grapheme cluster processing (DEC
