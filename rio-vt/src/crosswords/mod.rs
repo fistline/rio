@@ -4209,7 +4209,15 @@ impl<U: EventListener> Handler for Crosswords<U> {
         mark: crate::crosswords::grid::row::SemanticPrompt,
     ) {
         let row = self.grid.cursor.pos.row;
+        if self.grid[row].semantic_prompt == mark {
+            return;
+        }
         self.grid[row].semantic_prompt = mark;
+        // The mark is row state a renderer copies with the row (render
+        // snapshots, command-block anchors): a row marked by a prompt that
+        // prints nothing yet must still be copied again.
+        self.grid[row].dirty = true;
+        self.damage.damage_line(row.0 as usize);
     }
 
     #[inline]
@@ -8515,6 +8523,26 @@ mod tests {
     #[cfg(feature = "graphics")]
     fn registry_len(cw: &Crosswords<VoidListener>) -> usize {
         cw.glyph_registry.as_ref().map_or(0, |r| r.len())
+    }
+
+    #[test]
+    fn a_prompt_mark_damages_its_row() {
+        use crate::crosswords::grid::row::SemanticPrompt;
+
+        let mut cw = make_crosswords();
+        cw.grid[Line(0)].dirty = false;
+        cw.reset_damage();
+        // A prompt that prints nothing yet (`OSC 133 ; A` alone) still
+        // changes what a snapshot of the row must say.
+        cw.set_semantic_prompt(SemanticPrompt::Prompt);
+        assert!(cw.grid[Line(0)].dirty, "row copied again by snapshots");
+        assert!(cw.peek_damage_event().is_some(), "renderer woken");
+        // The same mark again is no change.
+        cw.grid[Line(0)].dirty = false;
+        cw.reset_damage();
+        cw.set_semantic_prompt(SemanticPrompt::Prompt);
+        assert!(!cw.grid[Line(0)].dirty);
+        assert!(cw.peek_damage_event().is_none());
     }
 
     #[test]
