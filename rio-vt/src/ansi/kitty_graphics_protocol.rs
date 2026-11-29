@@ -1590,6 +1590,10 @@ fn remove_temp_file(file: std::fs::File, path: &std::path::Path) {
     target_os = "macos",
     windows
 )))]
+// On wasm32-unknown-unknown `File` cannot be opened and has no `Drop`, so
+// closing it first is a no-op there; on every other target it is the
+// point (some platforms refuse to remove an open file).
+#[cfg_attr(target_family = "wasm", allow(clippy::drop_non_drop))]
 fn remove_temp_file(file: std::fs::File, path: &std::path::Path) {
     drop(file);
     let _ = std::fs::remove_file(path);
@@ -1693,6 +1697,8 @@ fn create_graphic_data(cmd: &KittyGraphicsCommand) -> Result<GraphicData, Graphi
                     requested_size(cmd)
                 })
                 .and_then(|size| read_file_data(&mut file, cmd.offset, size));
+            // `File` has no `Drop` on wasm (see `remove_temp_file`).
+            #[cfg_attr(target_family = "wasm", allow(clippy::drop_non_drop))]
             match entry {
                 Some(entry) => remove_temp_file(file, &entry),
                 None => drop(file),

@@ -82,6 +82,11 @@ wgpu = ["renderer", "dep:sugarloaf", "sugarloaf/wgpu"]
 [dev-dependencies]
 criterion = { workspace = true }
 
+# Drives a real shell through `performer::Machine`, so it needs the PTY.
+[[example]]
+name = "pty_latency"
+required-features = ["pty"]
+
 [[bench]]
 name = "vt_input"
 harness = false

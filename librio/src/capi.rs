@@ -885,7 +885,7 @@ pub unsafe extern "C" fn rio_surface_text(
         if surface.is_null() || bytes.is_null() {
             return;
         }
-        let slice = unsafe { std::slice::from_raw_parts(bytes as *const u8, len) };
+        let slice = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), len) };
         unsafe { &*surface }.write(slice.to_vec());
     }));
 }
@@ -900,7 +900,7 @@ pub unsafe extern "C" fn rio_surface_paste(
         if surface.is_null() || bytes.is_null() {
             return;
         }
-        let slice = unsafe { std::slice::from_raw_parts(bytes as *const u8, len) };
+        let slice = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), len) };
         // Copied once here (borrowed text; the buffer is the host's only
         // for this call), or not at all when invalid UTF-8 was already
         // repaired into an owned string.
@@ -918,7 +918,7 @@ pub unsafe extern "C" fn rio_surface_paste_is_safe(
         if surface.is_null() || bytes.is_null() {
             return true;
         }
-        let slice = unsafe { std::slice::from_raw_parts(bytes as *const u8, len) };
+        let slice = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), len) };
         unsafe { &*surface }.paste_is_safe(&String::from_utf8_lossy(slice))
     }))
     .unwrap_or(true)
@@ -985,7 +985,7 @@ pub unsafe extern "C" fn rio_surface_key(
             None
         } else {
             let bytes = unsafe {
-                std::slice::from_raw_parts(event.text as *const u8, event.text_len)
+                std::slice::from_raw_parts(event.text.cast::<u8>(), event.text_len)
             };
             Some(String::from_utf8_lossy(bytes).into_owned())
         };
@@ -1194,7 +1194,7 @@ pub unsafe extern "C" fn rio_surface_inject_output(
         if surface.is_null() || bytes.is_null() {
             return;
         }
-        let slice = unsafe { std::slice::from_raw_parts(bytes as *const u8, len) };
+        let slice = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), len) };
         unsafe { &*surface }.inject_output(slice);
     }));
 }

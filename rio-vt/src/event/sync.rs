@@ -73,8 +73,9 @@ impl<T> TerminalLock<T> {
     }
 
     /// Try to lock the terminal without signalling demand, for the
-    /// reader thread; `None` if another thread holds it.
-    #[cfg(any(feature = "pty", test))]
+    /// reader thread; `None` if another thread holds it. Only the PTY
+    /// reader takes it; no test does, unlike the methods around it.
+    #[cfg(feature = "pty")]
     pub(crate) fn try_lock_reader(&self) -> Option<MutexGuard<'_, T>> {
         self.data.try_lock()
     }
