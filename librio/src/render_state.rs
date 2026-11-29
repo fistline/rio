@@ -211,6 +211,7 @@ pub struct RenderState {
     cursor_column: usize,
     cursor_visible: bool,
     cursor_shape: CursorShape,
+    cursor_blinking: bool,
     /// The surface's answer to whether the host breaks runs at the
     /// cursor cell.
     cursor_shaping_break: Arc<std::sync::atomic::AtomicBool>,
@@ -274,6 +275,7 @@ impl RenderState {
             cursor_shaping_break,
             shaped_cursor: None,
             cursor_shape: CursorShape::Block,
+            cursor_blinking: false,
             term_colors,
             display_offset: 0,
             selection: None,
@@ -387,6 +389,7 @@ impl RenderState {
         self.cursor_line = cursor.pos.row.0.max(0) as usize;
         self.cursor_column = cursor.pos.col.0;
         self.cursor_shape = cursor.content;
+        self.cursor_blinking = term.blinking_cursor;
         // Hidden covers both DECTCEM (CSI ?25l) and a scrolled viewport;
         // renderers must not paint a cursor in either case.
         self.cursor_visible = cursor.content != CursorShape::Hidden;
@@ -580,6 +583,14 @@ impl RenderState {
     /// beam / hidden) for this frame.
     pub fn cursor_shape(&self) -> CursorShape {
         self.cursor_shape
+    }
+
+    /// Whether the cursor blinks in this frame: a program's DECSCUSR
+    /// (odd styles blink) or mode 12, or the default style's blink. A
+    /// renderer that draws the cursor itself animates it only then; a
+    /// change damages the cursor like a shape change.
+    pub fn cursor_blinking(&self) -> bool {
+        self.cursor_blinking
     }
 
     pub fn cursor(&self) -> (usize, usize) {
