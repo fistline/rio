@@ -2358,6 +2358,49 @@ mod tests {
         assert_eq!(state.cursor_shape(), CursorShape::Block, "the new default");
     }
 
+    // A renderer that draws its own cursor needs the blink a program chose:
+    // DECSCUSR's odd styles blink and even ones do not, mode 12 turns the
+    // blink on and off, and `CSI 0 SP q` goes back to the steady default.
+    #[test]
+    fn the_render_state_carries_the_cursor_blink() {
+        let engine = Engine::new(Arc::new(CountingDelegate {
+            wakeups: AtomicUsize::new(0),
+        }));
+        let surface = engine
+            .create_surface(&SurfaceDesc {
+                shell: Some("/bin/sh".to_string()),
+                args: vec!["-c".to_string(), "sleep 300".to_string()],
+                ..SurfaceDesc::default()
+            })
+            .expect("spawn sleeper");
+        let mut state = RenderState::new(&surface);
+        state.update();
+        assert!(!state.cursor_blinking());
+
+        surface.inject_output(b"\x1b[5 q");
+        state.update();
+        assert!(state.cursor_blinking(), "CSI 5 SP q = blinking bar");
+        assert_eq!(state.cursor_shape(), CursorShape::Beam);
+
+        surface.inject_output(b"\x1b[6 q");
+        state.update();
+        assert!(!state.cursor_blinking(), "CSI 6 SP q = steady bar");
+
+        surface.inject_output(b"\x1b[?12h");
+        state.update();
+        assert!(state.cursor_blinking(), "mode 12 on");
+        surface.inject_output(b"\x1b[?12l");
+        state.update();
+        assert!(!state.cursor_blinking(), "mode 12 off");
+
+        surface.inject_output(b"\x1b[1 q");
+        state.update();
+        assert!(state.cursor_blinking());
+        surface.inject_output(b"\x1b[0 q");
+        state.update();
+        assert!(!state.cursor_blinking(), "back to the steady default");
+    }
+
     /// A surface and render state for the synchronized update tests. The
     /// engine is returned too, since the surface must not outlive it.
     fn hold_fixture() -> (Engine, Surface, RenderState) {
