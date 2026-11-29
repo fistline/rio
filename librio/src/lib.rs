@@ -2596,6 +2596,31 @@ mod tests {
         assert!(surface.search("[", 10).is_none());
     }
 
+    // A pattern that is only part of a grapheme cluster (the first
+    // codepoint of a ZWJ emoji, the base of a decomposed letter) matches
+    // the cluster's cells, like the whole cluster does.
+    #[test]
+    fn search_finds_part_of_a_cluster() {
+        let surface = quiet_surface(40, 5);
+        surface.inject_output("x \u{1F469}\u{200D}\u{1F4BB} e\u{301} y".as_bytes());
+        let row = surface.history_size() as u32;
+        for (pattern, cols) in [
+            ("\u{1F469}\u{200D}\u{1F4BB}", (2, 3)),
+            ("\u{1F469}", (2, 3)),
+            ("\u{1F4BB}", (2, 3)),
+            ("x \u{1F469}", (0, 3)),
+            ("e\u{301}", (5, 5)),
+            ("e", (5, 5)),
+            ("\u{301} y", (5, 7)),
+        ] {
+            assert_eq!(
+                surface.search(pattern, 10).expect("valid pattern"),
+                vec![(row, cols.0, row, cols.1)],
+                "{pattern:?}"
+            );
+        }
+    }
+
     // The parser must survive chunk boundaries: transports split output
     // arbitrarily, including mid-escape-sequence. A discarded parser
     // would print the tail of the sequence as literal text.
