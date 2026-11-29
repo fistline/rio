@@ -15,7 +15,8 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 rio-vt = { path = "../rio-vt", version = "0.6.0", default-features = false }
-rio-fonts = { workspace = true, features = ["symbols-nerd-font"] }
+# Only the C ABI (capi, built with `pty`) bundles the Nerd Font symbols.
+rio-fonts = { workspace = true, features = ["symbols-nerd-font"], optional = true }
 rio-graphics = { workspace = true }
 rustc-hash = { workspace = true }
 bitflags = { workspace = true }
@@ -31,7 +32,7 @@ corcovado = { workspace = true, optional = true }
 # terminal wants sent to the child go to `SurfaceDelegate::output`, and
 # child output comes back in through `Surface::feed`.
 default = ["pty", "graphics"]
-pty = ["rio-vt/pty", "dep:teletypewriter", "dep:corcovado"]
+pty = ["rio-vt/pty", "dep:teletypewriter", "dep:corcovado", "dep:rio-fonts"]
 # Image decode (png/jpeg/webp/...) and glyph-protocol font parsing for
 # kitty graphics. Off in the wasm/web build: the codecs and font
 # machinery are most of the binary, and the protocol paths still parse
