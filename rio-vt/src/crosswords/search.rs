@@ -257,9 +257,12 @@ impl<T: event::EventListener> Crosswords<T> {
         start: Pos,
         end: Pos,
     ) -> Option<Match> where {
-        // Find start and end of match.
-        let match_start = self.regex_search(start, end, &mut regex.left_fdfa)?;
-        let match_end = self.regex_search(match_start, start, &mut regex.left_rdfa)?;
+        // Find start and end of match. The second pass resumes inside the
+        // cell where the first one stopped (see `regex_search`).
+        let (match_start, fed) =
+            self.regex_search(start, end, &mut regex.left_fdfa, None)?;
+        let (match_end, _) =
+            self.regex_search(match_start, start, &mut regex.left_rdfa, Some(fed))?;
 
         Some(match_start..=match_end)
     }
@@ -273,18 +276,34 @@ impl<T: event::EventListener> Crosswords<T> {
         start: Pos,
         end: Pos,
     ) -> Option<Match> {
-        // Find start and end of match.
-        let match_end = self.regex_search(start, end, &mut regex.right_fdfa)?;
-        let match_start = self.regex_search(match_end, start, &mut regex.right_rdfa)?;
+        // Find start and end of match. The second pass resumes inside the
+        // cell where the first one stopped (see `regex_search`).
+        let (match_end, fed) =
+            self.regex_search(start, end, &mut regex.right_fdfa, None)?;
+        let (match_start, _) =
+            self.regex_search(match_end, start, &mut regex.right_rdfa, Some(fed))?;
 
         Some(match_start..=match_end)
     }
 
     /// Find the next regex match.
     ///
-    /// This will always return the side of the first match which is farthest from the start point.
-    fn regex_search(&self, start: Pos, end: Pos, regex: &mut LazyDfa) -> Option<Pos> {
-        match self.regex_search_internal(start, end, regex) {
+    /// This will always return the side of the first match which is farthest from the start point,
+    /// with how many of that cell's chars (in this search's direction) the match took.
+    ///
+    /// A cell feeds the DFA several chars when it holds a cluster (a base plus attached
+    /// codepoints), so a match can end partway through one: `👩` ends after the first char
+    /// of `👩‍💻`. The match still covers that cell, and the pass that runs back from it
+    /// must start at the char where this one stopped, not at the cell's far edge: `resume`
+    /// is the count this search returned, and the reverse pass skips the cell's other chars.
+    fn regex_search(
+        &self,
+        start: Pos,
+        end: Pos,
+        regex: &mut LazyDfa,
+        resume: Option<usize>,
+    ) -> Option<(Pos, usize)> {
+        match self.regex_search_internal(start, end, regex, resume) {
             Ok(regex_match) => regex_match,
             Err(err) => {
                 warn!("Regex exceeded complexity limit");
@@ -302,7 +321,8 @@ impl<T: event::EventListener> Crosswords<T> {
         start: Pos,
         end: Pos,
         regex: &mut LazyDfa,
-    ) -> Result<Option<Pos>, Box<dyn Error>> {
+        resume: Option<usize>,
+    ) -> Result<Option<(Pos, usize)>, Box<dyn Error>> {
         let topmost_line = self.grid.topmost_line();
         let screen_lines = self.grid.screen_lines() as i32;
         let last_column = self.grid.last_column();
@@ -333,7 +353,15 @@ impl<T: event::EventListener> Crosswords<T> {
         self.skip_fullwidth(&mut iter, &mut cell, regex.direction);
         let mut cell_chars: Vec<char> = Vec::with_capacity(4);
         self.cell_search_chars(cell, regex.direction, &mut cell_chars);
-        let mut char_idx = 0;
+        // The chars a previous pass in the other direction took from this
+        // cell are the last ones in this direction; start at the last of them.
+        let mut char_idx =
+            resume.map_or(0, |fed| cell_chars.len().saturating_sub(fed.max(1)));
+        // Chars of the current cell fed so far, and how many the previous
+        // cell had: a match found on the first char of a cell ended in the
+        // previous cell, after all of its chars.
+        let mut fed_in_cell = 0;
+        let mut prev_len = cell_chars.len();
         let mut last_wrapped = iter.square().wrapline();
 
         let mut point = iter.pos();
@@ -375,8 +403,13 @@ impl<T: event::EventListener> Crosswords<T> {
                     if i == 0 && state.is_match() {
                         // Matches require one additional BYTE of lookahead: the match state
                         // for the first byte of every new character tells whether the last
-                        // character completed a match.
-                        regex_match = Some(last_point);
+                        // character completed a match. That character was this cell's
+                        // previous one, or the previous cell's last.
+                        regex_match = Some(if fed_in_cell > 0 {
+                            (point, char_idx)
+                        } else {
+                            (last_point, prev_len)
+                        });
                     } else if state.is_dead() {
                         if consumed_bytes == 2 {
                             // Reset search if we found an empty match.
@@ -411,6 +444,7 @@ impl<T: event::EventListener> Crosswords<T> {
                     }
                 }
                 char_idx += 1;
+                fed_in_cell += 1;
             }
 
             // Stop once we've reached the target point.
@@ -419,7 +453,7 @@ impl<T: event::EventListener> Crosswords<T> {
                 // is possible and check for state changes.
                 state = regex.dfa.next_eoi_state(&mut regex.cache, state)?;
                 if state.is_match() {
-                    regex_match = Some(point);
+                    regex_match = Some((point, cell_chars.len()));
                 } else if state.is_dead() && consumed_bytes == 1 {
                     // Ignore empty matches.
                     regex_match = None;
@@ -445,8 +479,10 @@ impl<T: event::EventListener> Crosswords<T> {
 
             self.skip_fullwidth(&mut iter, &mut cell, regex.direction);
 
+            prev_len = cell_chars.len();
             self.cell_search_chars(cell, regex.direction, &mut cell_chars);
             char_idx = 0;
+            fed_in_cell = 0;
             let wrapped = iter.square().wrapline();
 
             last_point = mem::replace(&mut point, iter.pos());
@@ -459,7 +495,7 @@ impl<T: event::EventListener> Crosswords<T> {
                 // look-ahead is possible and check if the current state is still a match.
                 state = regex.dfa.next_eoi_state(&mut regex.cache, state)?;
                 if state.is_match() {
-                    regex_match = Some(last_point);
+                    regex_match = Some((last_point, prev_len));
                 }
 
                 match regex_match {
@@ -1513,6 +1549,80 @@ mod tests {
             term.regex_search_right(&mut regex, start, end),
             Some(Pos::new(Line(0), Column(1))..=Pos::new(Line(0), Column(2)))
         );
+    }
+
+    /// A term holding `cluster` (one grapheme over one or two cells)
+    /// between `a` and `b`, typed with mode 2027 on or off.
+    fn cluster_term(cluster: &[char], mode_2027: bool) -> Crosswords<VoidListener> {
+        use crate::ansi::mode::PrivateMode;
+        use crate::performer::handler::Handler;
+        let window_id = crate::event::WindowId::from(0);
+        let size = CrosswordsSize::new(8, 2);
+        let mut term =
+            Crosswords::new(size, CursorShape::Block, VoidListener {}, window_id, 0, 0);
+        if mode_2027 {
+            term.set_private_mode(PrivateMode::new(2027));
+        }
+        term.input('a');
+        for c in cluster {
+            term.input(*c);
+        }
+        term.input('b');
+        term
+    }
+
+    /// A pattern that matches only part of a cluster (its first, a
+    /// middle or its last codepoint) still matches, as the whole
+    /// cluster's cells: positions are cell-granular, so the part of a
+    /// cell a match covers is the cell. Both directions, with mode 2027
+    /// on and off, wide and narrow clusters.
+    #[test]
+    fn search_matches_part_of_a_cluster() {
+        let technologist = ['\u{1F469}', '\u{200D}', '\u{1F4BB}'];
+        let decomposed = ['e', '\u{301}', '\u{302}'];
+        let start = Pos::new(Line(0), Column(0));
+        let end = Pos::new(Line(0), Column(7));
+        let col = |c| Pos::new(Line(0), Column(c));
+        for mode_2027 in [true, false] {
+            let wide = cluster_term(&technologist, mode_2027);
+            let narrow = cluster_term(&decomposed, mode_2027);
+            let cases: &[(&Crosswords<VoidListener>, &str, Match)] = &[
+                // Wide: the cluster is cells 1-2, `b` is cell 3.
+                (&wide, "\u{1F469}", col(1)..=col(2)),
+                (&wide, "\u{200D}", col(1)..=col(2)),
+                (&wide, "\u{1F4BB}", col(1)..=col(2)),
+                (&wide, "\u{1F469}\u{200D}", col(1)..=col(2)),
+                (&wide, "\u{200D}\u{1F4BB}", col(1)..=col(2)),
+                (&wide, "a\u{1F469}", col(0)..=col(2)),
+                (&wide, "\u{1F4BB}b", col(1)..=col(3)),
+                // Narrow: the cluster is cell 1.
+                (&narrow, "e", col(1)..=col(1)),
+                (&narrow, "\u{301}", col(1)..=col(1)),
+                (&narrow, "\u{302}", col(1)..=col(1)),
+                (&narrow, "ae", col(0)..=col(1)),
+                (&narrow, "\u{302}b", col(1)..=col(2)),
+            ];
+            for (term, pattern, want) in cases {
+                let label = format!("{pattern:?} mode 2027 {mode_2027}");
+                let mut regex = RegexSearch::new(pattern).unwrap();
+                assert_eq!(
+                    term.regex_search_right(&mut regex, start, end),
+                    Some(want.clone()),
+                    "right {label}"
+                );
+                let mut regex = RegexSearch::new(pattern).unwrap();
+                assert_eq!(
+                    term.regex_search_left(&mut regex, end, start),
+                    Some(want.clone()),
+                    "left {label}"
+                );
+                let mut regex = RegexSearch::new(pattern).unwrap();
+                let all: Vec<Match> =
+                    RegexIter::new(start, end, Direction::Right, *term, &mut regex)
+                        .collect();
+                assert_eq!(all, vec![want.clone()], "iter {label}");
+            }
+        }
     }
 
     #[test]
