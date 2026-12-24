@@ -1213,11 +1213,19 @@ impl Surface {
     /// alternate scroll (1007, on by default), bit 6 application keypad,
     /// bit 7 X10 mouse (9), bit 8 button presses (1000), bit 9 drag
     /// (1002), bit 10 any motion (1003), bit 11 SGR coordinates (1006),
-    /// bit 12 UTF-8 coordinates (1005). Bits above 12 are reserved for
-    /// more modes, so test bits rather than comparing the value whole.
+    /// bit 12 UTF-8 coordinates (1005), bit 13 a hidden cursor (25 off),
+    /// bits 14-18 the kitty keyboard flags of the screen in front (flag 1
+    /// is bit 14). Bits above 18 are reserved for more modes, so test bits
+    /// rather than comparing the value whole.
     pub fn input_mode_bits(&self) -> u32 {
-        let mode = self.terminal.lock().mode();
-        let mut bits = 0;
+        let (mode, keyboard) = {
+            let terminal = self.terminal.lock();
+            (terminal.mode(), terminal.keyboard_mode())
+        };
+        let mut bits = u32::from(keyboard.bits() & 0b1_1111) << 14;
+        if !mode.contains(Mode::SHOW_CURSOR) {
+            bits |= 1 << 13;
+        }
         for (bit, flag) in [
             (1 << 1, Mode::APP_CURSOR),
             (1 << 2, Mode::ALT_SCREEN),

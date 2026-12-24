@@ -3902,10 +3902,10 @@ impl<U: EventListener> Handler for Crosswords<U> {
         let bg = self.grid.template_style().bg;
         let blank = self.grid.blank_with_bg(bg);
 
-        // Ensure deleting within terminal bounds.
-        let count = std::cmp::min(count, columns);
-
+        // No more cells than there are from the cursor to the end of the row:
+        // the cells left of the cursor are not part of a delete.
         let start = self.grid.cursor.pos.col.0;
+        let count = std::cmp::min(count, columns - start);
         let end = std::cmp::min(start + count, columns - 1);
         let num_cells = columns - end;
 
@@ -11780,6 +11780,23 @@ mod tests {
         cw.delete_chars(1); // deletes the lead; spacer shifts to col 1
         assert_eq!(cw.grid[Line(0)][Column(1)].wide(), Wide::Narrow);
         assert_eq!(cw.grid[Line(0)][Column(1)].c(), '\0');
+    }
+
+    /// DCH with a count past the end of the row deletes what is there and
+    /// leaves the cells before the cursor alone.
+    #[test]
+    fn delete_chars_past_the_end_keeps_the_cells_before_the_cursor() {
+        use crate::performer::handler::Handler;
+        for count in [3, 4, 10, 99] {
+            let mut cw = new_term(6, 2);
+            for c in "abcdef".chars() {
+                cw.input(c);
+            }
+            cw.goto(Line(0), Column(3));
+            cw.delete_chars(count);
+            let row: String = (0..6).map(|i| cw.grid[Line(0)][Column(i)].c()).collect();
+            assert_eq!(row, "abc\0\0\0", "count {count}");
+        }
     }
 
     /// ICH pushing a wide pair so its lead lands on the last column
