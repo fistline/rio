@@ -37,6 +37,8 @@ fn input_mode_bits_name_each_mouse_and_focus_mode() {
         (b"\x1b[?25l", b"\x1b[?25h", 1 << 13),
         (b"\x1b[>1u", b"\x1b[<u", 1 << 14),
         (b"\x1b[=31u", b"\x1b[=0u", 0b1_1111 << 14),
+        (b"\x1b[>4;1m", b"\x1b[>4;0m", 1 << 19),
+        (b"\x1b[>4;2m", b"\x1b[>4m", 1 << 20),
     ];
     for (on, off, bits) in cases {
         s.inject_output(on);

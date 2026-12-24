@@ -1215,14 +1215,17 @@ impl Surface {
     /// (1002), bit 10 any motion (1003), bit 11 SGR coordinates (1006),
     /// bit 12 UTF-8 coordinates (1005), bit 13 a hidden cursor (25 off),
     /// bits 14-18 the kitty keyboard flags of the screen in front (flag 1
-    /// is bit 14). Bits above 18 are reserved for more modes, so test bits
-    /// rather than comparing the value whole.
+    /// is bit 14), bits 19-20 the level of xterm's modifyOtherKeys. Bits
+    /// above 20 are reserved for more modes, so test bits rather than
+    /// comparing the value whole.
     pub fn input_mode_bits(&self) -> u32 {
-        let (mode, keyboard) = {
+        let (mode, keyboard, other_keys) = {
             let terminal = self.terminal.lock();
-            (terminal.mode(), terminal.keyboard_mode())
+            let other_keys = terminal.modify_other_keys().unwrap_or(0);
+            (terminal.mode(), terminal.keyboard_mode(), other_keys)
         };
         let mut bits = u32::from(keyboard.bits() & 0b1_1111) << 14;
+        bits |= u32::from(other_keys & 0b11) << 19;
         if !mode.contains(Mode::SHOW_CURSOR) {
             bits |= 1 << 13;
         }

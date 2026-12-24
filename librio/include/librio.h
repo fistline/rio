@@ -370,8 +370,8 @@ uint32_t rio_surface_mode_bits(const rio_surface_t *surface);
  * (1000), bit 9 drag (1002), bit 10 any motion (1003), bit 11 SGR
  * coordinates (1006), bit 12 UTF-8 coordinates (1005), bit 13 a hidden
  * cursor (25 off), bits 14-18 the kitty keyboard flags of the screen in
- * front (flag 1 is bit 14). Higher bits are reserved: test bits, don't
- * compare the value whole. */
+ * front (flag 1 is bit 14), bits 19-20 the level of xterm's modifyOtherKeys.
+ * Higher bits are reserved: test bits, don't compare the value whole. */
 uint32_t rio_surface_input_mode_bits(const rio_surface_t *surface);
 /* Returns true when the event was consumed and encoded to the PTY. */
 bool rio_surface_key(rio_surface_t *surface, const rio_key_event_s *event);
