@@ -84,6 +84,16 @@ fn mode_bits_stay_the_four_original_bits() {
 }
 
 #[test]
+fn a_synchronized_update_tells_when_it_runs_out() {
+    let s = surface();
+    assert!(s.sync_update_deadline().is_none());
+    s.inject_output(b"\x1b[?2026hHELLO");
+    assert!(s.sync_update_deadline().is_some());
+    s.inject_output(b"\x1b[?2026l");
+    assert!(s.sync_update_deadline().is_none());
+}
+
+#[test]
 fn the_title_is_read_back_after_a_history_restore() {
     let s = surface();
     s.inject_history(b"\x1b]2;restored\x07");

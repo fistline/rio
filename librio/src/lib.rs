@@ -1253,6 +1253,15 @@ impl Surface {
         bits
     }
 
+    /// When the synchronized update the program is in (mode 2026) runs out.
+    /// Until then [`RenderState::update`] keeps the last frame, and nothing
+    /// reports the moment itself: a host that updates only on output has to
+    /// update once more here, or a program that never ends its update leaves
+    /// its last frame unseen.
+    pub fn sync_update_deadline(&self) -> Option<rio_vt::time::Instant> {
+        self.terminal.lock().sync_update_deadline()
+    }
+
     /// The window title the program last set (OSC 0/2, or popped off the
     /// title stack), empty when it set none. The title is also reported
     /// as [`Action::SetTitle`] when it changes; this is for a host that
