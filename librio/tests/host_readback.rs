@@ -84,6 +84,18 @@ fn mode_bits_stay_the_four_original_bits() {
 }
 
 #[test]
+fn rows_are_numbered_from_where_the_host_says() {
+    let s = surface();
+    s.number_rows_from(1_000);
+    let mut state = librio::RenderState::new(&s);
+    state.update();
+    assert_eq!(state.row_id(0), 1_000);
+    s.inject_output(b"\r\n".repeat(state.lines()).as_slice());
+    state.update();
+    assert_eq!(state.row_id(0), 1_001);
+}
+
+#[test]
 fn a_synchronized_update_tells_when_it_runs_out() {
     let s = surface();
     assert!(s.sync_update_deadline().is_none());

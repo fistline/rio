@@ -604,6 +604,11 @@ impl<T> Grid<T> {
         self.total_lines_scrolled
     }
 
+    /// Count `rows` as evicted before the first one: the row space starts there.
+    pub fn number_rows_from(&mut self, rows: u64) {
+        self.total_lines_scrolled = rows;
+    }
+
     pub fn clear_history(&mut self) {
         // Explicitly purge all lines from history.
         self.total_lines_scrolled += self.history_size() as u64;

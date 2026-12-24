@@ -776,6 +776,14 @@ impl<U: EventListener> Crosswords<U> {
         self.mark_fully_damaged();
     }
 
+    /// Number rows ([`Self::lines_evicted`]) from `first` instead of 0.
+    /// Call it before any output.
+    pub fn number_rows_from(&mut self, first: u64) {
+        self.grid.number_rows_from(first);
+        self.inactive_grid.number_rows_from(first);
+        self.mark_fully_damaged();
+    }
+
     pub fn set_grapheme_clustering(&mut self, enabled: bool) {
         self.grapheme_clustering_default = enabled;
         self.mode.set(Mode::GRAPHEME_CLUSTER, enabled);

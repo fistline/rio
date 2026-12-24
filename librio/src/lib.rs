@@ -1343,6 +1343,14 @@ impl Surface {
         self.terminal.lock().set_scrollback_limit(lines);
     }
 
+    /// Number rows ([`RenderState::row_id`]) from `first` instead of 0.
+    /// Call it before any output. For a host that keeps the rows evicted
+    /// from here: a narrower width makes more rows out of the same lines,
+    /// and the oldest then need numbers below the first one given out.
+    pub fn number_rows_from(&self, first: u64) {
+        self.terminal.lock().number_rows_from(first);
+    }
+
     /// Configure the default for grapheme cluster processing (DEC
     /// private mode 2027). On by default; embedders whose renderers
     /// assume legacy wcwidth cell layout can turn it off. Applied
