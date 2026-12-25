@@ -392,6 +392,10 @@ pub trait Handler {
     /// OSC 133 `A`: a shell prompt began.
     fn prompt_start(&mut self) {}
 
+    /// OSC 133 `A`, `N`, `P` with `redraw=1`: a prompt begins at the cursor
+    /// that its shell draws again after a resize.
+    fn prompt_redraws(&mut self) {}
+
     /// OSC 133 `C`: the command line ended and its output begins.
     fn command_start(&mut self) {}
 
@@ -1091,6 +1095,9 @@ impl<U: Handler> Perform for Performer<'_, U> {
             b"133" => {
                 if let Some(mark) = osc::parse_semantic_prompt(params) {
                     self.handler.set_semantic_prompt(mark);
+                }
+                if osc::prompt_redraws(params) {
+                    self.handler.prompt_redraws();
                 }
                 // `A` (fresh line, new prompt) and `N` (new command, which
                 // also starts a prompt) begin a prompt; options arrive as

@@ -511,6 +511,29 @@ impl std::fmt::Debug for ReplySink {
     }
 }
 
+/// A prompt that its shell draws again after a resize: it goes up as many rows
+/// as the prompt took, clears from there, and draws.
+#[derive(Debug, Clone, Copy)]
+struct PromptRedraw {
+    /// Its first row, counted like [`grid::ReflowRemap`] does.
+    row: i64,
+    /// Where the cursor was before the width changed. `None` once the shell
+    /// has drawn for the new width.
+    drawn: Option<DrawnPrompt>,
+    /// The rows the program went up since then, and the cursor's row before.
+    up: (i64, i64),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DrawnPrompt {
+    /// The rows from the first one down to the cursor at the width `cols`.
+    below: i64,
+    cols: usize,
+    /// The row the reflow has put the cursor on. `None` once something was
+    /// written below the prompt, whose rows are not the shell's.
+    cursor: Option<i64>,
+}
+
 #[derive(Debug)]
 pub struct Crosswords<U>
 where
@@ -613,6 +636,10 @@ where
     /// files) are accepted; see [`Self::set_images_enabled`].
     images_enabled: bool,
 
+    /// The prompt being edited, if its shell draws it again after a resize
+    /// (OSC 133 `redraw=1`).
+    prompt_redraw: Option<PromptRedraw>,
+
     /// When the running shell command started its output (OSC 133 `C`),
     /// so `D` can report how long it ran. `None` between commands.
     command_started_at: Option<crate::time::Instant>,
@@ -707,6 +734,7 @@ impl<U: EventListener> Crosswords<U> {
             glyph_grapheme_query: false,
             glyph_formats: crate::ansi::glyph_protocol::GlyphFormat::ALL,
             images_enabled: true,
+            prompt_redraw: None,
             command_started_at: None,
             modify_other_keys: 0,
             keyboard_mode_stack: Default::default(),
@@ -930,6 +958,92 @@ impl<U: EventListener> Crosswords<U> {
         self.clear_screen(ClearMode::Saved);
     }
 
+    fn cursor_abs_row(&self) -> i64 {
+        let screen = self.grid.lines_evicted() as i64 + self.grid.history_size() as i64;
+        screen + i64::from(self.grid.cursor.pos.row.0)
+    }
+
+    /// Before the width changes: remember how many rows the prompt takes, for
+    /// [`Self::find_redrawn_prompt`].
+    fn keep_prompt_layout(&mut self) {
+        let cursor = self.cursor_abs_row();
+        let screen = cursor - i64::from(self.grid.cursor.pos.row.0);
+        let cols = self.grid.columns();
+        let Some(prompt) = self.prompt_redraw.as_mut() else {
+            return;
+        };
+        // The cursor is no longer the line editor's.
+        if prompt.row > cursor {
+            self.prompt_redraw = None;
+            return;
+        }
+        let drawn = prompt.drawn.get_or_insert(DrawnPrompt {
+            below: cursor - prompt.row,
+            cols,
+            cursor: Some(cursor),
+        });
+        drawn.cursor.take_if(|row| *row != cursor);
+        prompt.up = (0, cursor);
+        // Output without a newline can wrap into the row of the prompt, and
+        // the reflow must not join them.
+        let above = Line((prompt.row - screen) as i32 - 1);
+        if above >= self.grid.topmost_line() {
+            self.grid[above][Column(cols - 1)].set_wrapline(false);
+        }
+    }
+
+    /// After the width changed: find the prompt again.
+    fn follow_prompt(&mut self, remap: Option<&grid::ReflowRemap>) {
+        let (cursor, cols) = (self.cursor_abs_row(), self.grid.columns());
+        self.prompt_redraw = self.prompt_redraw.take().and_then(|mut prompt| {
+            if let Some(remap) = remap {
+                prompt.row = remap.remap_abs(prompt.row)?;
+            }
+            // Back at the width of the drawing, the reflow has restored it, and
+            // a shell that finds its size unchanged draws nothing.
+            prompt.drawn.take_if(|drawn| drawn.cols == cols);
+            if let Some(row) = prompt.drawn.as_mut().and_then(|d| d.cursor.as_mut()) {
+                *row = cursor;
+            }
+            Some(prompt)
+        });
+    }
+
+    /// The program clears the screen from the start of a row. If that is the
+    /// shell drawing its prompt again, put the cursor where the prompt begins.
+    ///
+    /// The shell went up as many rows as the prompt took at the old width, and
+    /// the reflow has changed that number: it would clear output above the
+    /// prompt (wider), or leave the top of the old one (narrower). Only its own
+    /// count tells its redraw from a job in the background that writes below
+    /// the prompt.
+    fn find_redrawn_prompt(&mut self) {
+        let cursor = self.cursor_abs_row();
+        let Some(prompt) = self.prompt_redraw.as_mut() else {
+            return;
+        };
+        let (up, from) = match std::mem::take(&mut prompt.up) {
+            (0, _) => (0, cursor),
+            up => up,
+        };
+        let drawn = prompt.drawn.take();
+        let screen = cursor - i64::from(self.grid.cursor.pos.row.0);
+        // Up and nothing else: a program that goes up one row again and again,
+        // to write its progress, may count as many.
+        let redrawn = cursor == (from - up).max(screen)
+            && drawn.is_some_and(|d| d.below == up && d.cursor == Some(from));
+        // A shell that draws for a width that is already gone counts other
+        // rows; what is above the prompt is never its own.
+        if redrawn || (up > 0 && cursor < prompt.row) {
+            // Above the screen: the rewrapped prompt is taller than it.
+            let row = (prompt.row - screen).clamp(0, self.grid.screen_lines() as i64 - 1);
+            self.grid.cursor.pos.row = Line(row as i32);
+        } else if cursor < prompt.row {
+            // Someone clears the screen, the prompt with it.
+            self.prompt_redraw = None;
+        }
+    }
+
     /// Scroll so the previous (`forward = false`) or next prompt row
     /// starts at the top of the viewport. Prompts come from OSC 133
     /// marks; a run of consecutive prompt rows counts as one prompt.
@@ -1130,13 +1244,20 @@ impl<U: EventListener> Crosswords<U> {
                 .is_empty();
 
         let is_alt = self.mode.contains(Mode::ALT_SCREEN);
-        self.grid.track_reflow_remap = active_has_placements;
+        if old_cols != num_cols {
+            self.keep_prompt_layout();
+        }
+        self.grid.track_reflow_remap =
+            active_has_placements || self.prompt_redraw.is_some();
         self.inactive_grid.track_reflow_remap = inactive_has_placements;
         self.grid.resize(!is_alt, num_lines, num_cols);
         self.inactive_grid.resize(is_alt, num_lines, num_cols);
         self.grid.track_reflow_remap = false;
         self.inactive_grid.track_reflow_remap = false;
         let active_remap = self.grid.reflow_remap.take();
+        if old_cols != num_cols {
+            self.follow_prompt(active_remap.as_ref());
+        }
         let inactive_remap = self.inactive_grid.reflow_remap.take();
 
         // Invalidate selection and tabs only when necessary.
@@ -3008,6 +3129,8 @@ impl<U: EventListener> Crosswords<U> {
     }
 
     pub fn swap_alt(&mut self) {
+        // Its rows are the other screen's.
+        self.prompt_redraw = None;
         if !self.mode.contains(Mode::ALT_SCREEN) {
             // Set alt screen cursor to the current primary screen cursor.
             self.inactive_grid.cursor = self.grid.cursor.clone();
@@ -3608,7 +3731,11 @@ impl<U: EventListener> Handler for Crosswords<U> {
                     .send_event(RioEvent::MouseCursorDirty, self.window_id);
             }
             NamedPrivateMode::ReportFocusInOut => self.mode.remove(Mode::FOCUS_IN_OUT),
-            NamedPrivateMode::BracketedPaste => self.mode.remove(Mode::BRACKETED_PASTE),
+            NamedPrivateMode::BracketedPaste => {
+                self.mode.remove(Mode::BRACKETED_PASTE);
+                // The line editor is done: what follows is no prompt.
+                self.prompt_redraw = None;
+            }
             NamedPrivateMode::SgrMouse => self.mode.remove(Mode::SGR_MOUSE),
             NamedPrivateMode::Utf8Mouse => self.mode.remove(Mode::UTF8_MOUSE),
             NamedPrivateMode::AlternateScroll => self.mode.remove(Mode::ALTERNATE_SCROLL),
@@ -3743,6 +3870,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
         self.grid.cursor.pos.col = std::cmp::min(col, self.grid.last_column());
         self.damage_cursor();
         self.grid.cursor.should_wrap = false;
+        if let Some(prompt) = self.prompt_redraw.as_mut() {
+            prompt.up = (0, 0);
+        }
     }
 
     #[inline]
@@ -3822,7 +3952,15 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
     #[inline]
     fn move_up(&mut self, rows: usize) {
-        self.goto(self.grid.cursor.pos.row - rows, self.grid.cursor.pos.col)
+        let from = self.cursor_abs_row();
+        let up = self.prompt_redraw.map(|prompt| match prompt.up {
+            (0, _) => (rows as i64, from),
+            (up, from) => (up.saturating_add(rows as i64), from),
+        });
+        self.goto(self.grid.cursor.pos.row - rows, self.grid.cursor.pos.col);
+        if let (Some(prompt), Some(up)) = (self.prompt_redraw.as_mut(), up) {
+            prompt.up = up;
+        }
     }
 
     #[inline]
@@ -4018,6 +4156,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
     #[inline]
     fn reset_state(&mut self) {
+        self.prompt_redraw = None;
         if self.mode.contains(Mode::ALT_SCREEN) {
             std::mem::swap(&mut self.grid, &mut self.inactive_grid);
         }
@@ -4218,9 +4357,21 @@ impl<U: EventListener> Handler for Crosswords<U> {
         );
     }
 
+    fn prompt_redraws(&mut self) {
+        let row = self.cursor_abs_row();
+        // Beside other text, its first row is not the shell's alone.
+        let own = self.grid.cursor.pos.col == Column(0);
+        self.prompt_redraw = own.then_some(PromptRedraw {
+            row,
+            drawn: None,
+            up: (0, row),
+        });
+    }
+
     fn command_start(&mut self) {
         // A repeated `C` restarts the clock: the latest output mark is
         // the one whose `D` will follow.
+        self.prompt_redraw = None;
         self.command_started_at = Some(crate::time::Instant::now());
     }
 
@@ -4256,8 +4407,13 @@ impl<U: EventListener> Handler for Crosswords<U> {
         &mut self,
         mark: crate::crosswords::grid::row::SemanticPrompt,
     ) {
+        use crate::crosswords::grid::row::SemanticPrompt;
         let row = self.grid.cursor.pos.row;
-        if self.grid[row].semantic_prompt == mark {
+        // The row a prompt starts on stays one, whatever else marks it.
+        if self.grid[row].semantic_prompt == mark
+            || (self.grid[row].semantic_prompt == SemanticPrompt::Prompt
+                && mark == SemanticPrompt::PromptContinuation)
+        {
             return;
         }
         self.grid[row].semantic_prompt = mark;
@@ -4914,6 +5070,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
     #[inline]
     fn clear_screen(&mut self, mode: ClearMode) {
+        if matches!(mode, ClearMode::Below) && self.grid.cursor.pos.col == Column(0) {
+            self.find_redrawn_prompt();
+        }
         self.grid.sync_template_style();
         let bg = self.grid.template_style().bg;
         let blank = self.grid.blank_with_bg(bg);
@@ -8605,6 +8764,95 @@ mod tests {
         assert!(cw.peek_damage_event().is_none());
     }
 
+    /// A shell that draws its prompt again after a resize goes up as many rows
+    /// as the prompt took at the old width, clears from there, and draws.
+    #[test]
+    fn a_prompt_that_is_drawn_again_replaces_itself_at_every_width() {
+        // Output without a newline that a shell pads until it wraps, then a
+        // prompt and a command of two rows, and then texts and widths.
+        let shown = |steps: &[(&str, usize)]| -> String {
+            let size = |cols| CrosswordsSize::new(cols, if cols < 40 { 9 } else { 20 });
+            let window = crate::event::WindowId::from(0);
+            let shape = CursorShape::Block;
+            let mut cw = Crosswords::new(size(10), shape, VoidListener {}, window, 0, 99);
+            let mut parser = crate::performer::handler::Processor::default();
+            let start = "kept\r\npartial%         \r\x1b]133;P;redraw=1\x07";
+            parser.advance(&mut cw, start.as_bytes());
+            parser.advance(&mut cw, b"long prompt> cmd");
+            for (text, cols) in steps {
+                parser.advance(&mut cw, text.as_bytes());
+                cw.resize(size(*cols));
+            }
+            let top = -(cw.history_size() as i32);
+            let cells = (top..cw.screen_lines() as i32).flat_map(|line| {
+                let row = &cw.grid[Line(line)];
+                (0..cw.columns()).map(|column| row[Column(column)].c())
+            });
+            cells.filter(|c| !matches!(c, ' ' | '\0')).collect()
+        };
+        const REDRAW: &str = "\r\x1b[A\x1b[J\x1b]133;P;redraw=1\x07new> cmd";
+        for widths in [&[30][..], &[6], &[5], &[30, 6], &[6, 30, 12]] {
+            let mut steps: Vec<_> = widths.iter().map(|cols| ("", *cols)).collect();
+            steps.push((REDRAW, widths[widths.len() - 1]));
+            assert_eq!(shown(&steps), "keptpartial%new>cmd", "{widths:?}");
+        }
+        // Back at the shell's width no redraw comes, and what is typed then
+        // counts for the next one. If one comes for a width that is gone, it
+        // counts too many rows.
+        let up_two = REDRAW.replace("[A", "[2A");
+        let typed = shown(&[("", 30), ("", 10), (" typed", 6), (&up_two, 6)]);
+        assert_eq!(typed, "keptpartial%new>cmd");
+        let late = REDRAW.replace("[A", "[4A");
+        let gone = shown(&[("", 30), ("", 10), (&late, 10)]);
+        assert_eq!(gone, "keptpartial%new>cmd");
+        // A theme that sets its prompt anew may leave the mark out.
+        let unmarked = "\r\x1b[A\x1b[Jnew> cmd";
+        let last = shown(&[("", 30), (unmarked, 6), ("\r\x1b[Jlast>", 6)]);
+        assert_eq!(last, "keptpartial%last>");
+        // A command line taller than the screen, which then has room for the
+        // output too: the shell counts no more rows than the screen had.
+        let (line, up_all) = ("x".repeat(100), REDRAW.replace("[A", "[8A"));
+        let tall = shown(&[(&line, 40), (&up_all, 40)]);
+        assert_eq!(tall, "keptpartial%new>cmd");
+        // A theme marks the prompt and its right side too, without the option.
+        let marks = "\r\x1b[A\x1b]133;A\x07\x1b[B\x1b]133;P;k=r\x07";
+        let themed = shown(&[(marks, 30), (REDRAW, 30)]);
+        assert_eq!(themed, "keptpartial%new>cmd");
+
+        // What a job in the background wrote is not the prompt's, whether it
+        // came before the width changed or after.
+        let job = "\r\njob 1\r\njob 2\r\n";
+        let left = "keptpartial%longprompt>cmdjob1new>cmd";
+        assert_eq!(shown(&[(job, 30), (REDRAW, 30)]), left);
+        assert_eq!(shown(&[("", 30), (job, 30), (REDRAW, 30)]), left);
+        assert_eq!(shown(&[("", 30), (job, 20), (REDRAW, 20)]), left);
+        // One that writes its progress goes up four times, which is where the
+        // prompt starts, but not four rows.
+        let progress = "\x1b[A\r\x1b[2Kjob 1\r\n".repeat(4) + "\x1b[J>";
+        let under = shown(&[(job, 30), (&progress, 30)]);
+        assert_eq!(under, "keptpartial%longprompt>cmdjob1job1>");
+
+        // No prompt is there any more, or none that has rows of its own: what
+        // goes up now means its own rows.
+        for (end, left) in [
+            ("\x1b[?2004l\r\n", "keptend"),
+            ("\x1b]133;C\x07\r\n", "keptend"),
+            ("\x1b[?1049h\x1b[H\r\n", "end"),
+            ("\x1bc\r\n", "end"),
+            ("\x1b[H\x1b[J\r\n", "end"),
+            ("\x1b[H\x1b[2K", "end"),
+        ] {
+            let text = format!("{end}one\r\n\x1b[2Ktwo");
+            let command = shown(&[(&text, 30), ("\r\x1b[2A\x1b[Jend", 30)]);
+            assert_eq!(command, left, "{end:?}");
+        }
+        let cleared = shown(&[("\x1b[A\x1b[H\x1b[Jend", 10)]);
+        assert_eq!(cleared, "end");
+        let beside = "\r\ntail\x1b]133;P;redraw=1\x07 of it";
+        let kept = shown(&[(beside, 5), ("\r\x1b[Jend", 5)]);
+        assert_eq!(kept, "keptpartial%longprompt>cmdtailend");
+    }
+
     #[test]
     fn semantic_prompt_marks_and_navigation() {
         use crate::crosswords::grid::row::SemanticPrompt;
@@ -8614,6 +8862,8 @@ mod tests {
         // 4-row screen pushes earlier prompts into scrollback.
         for _ in 0..3 {
             cw.set_semantic_prompt(SemanticPrompt::Prompt);
+            // Another mark on the row a prompt starts on.
+            cw.set_semantic_prompt(SemanticPrompt::PromptContinuation);
             cw.linefeed();
             cw.linefeed();
             cw.linefeed();
