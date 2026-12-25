@@ -45,6 +45,15 @@ pub(super) enum PaletteReset {
     Indices(Vec<u8>),
 }
 
+/// Whether an OSC 133 prompt mark says `redraw=1`: the shell draws this prompt
+/// again after a resize. kitty takes that for granted; here the shell has to
+/// say so. A theme may mark the same prompt once more without the option, its
+/// right side or its second line too: that says nothing.
+pub(super) fn prompt_redraws(params: &[&[u8]]) -> bool {
+    matches!(params.get(1), Some(&(b"A" | b"N" | b"P")))
+        && params[2..].contains(&b"redraw=1".as_slice())
+}
+
 /// Parse an OSC 133 semantic prompt sequence into the row mark it
 /// should set, if any. `A` and `P` mark the cursor row as a prompt
 /// (`P;k=c` / `P;k=s` as a continuation). `C` and `D` set no row mark
