@@ -116,6 +116,8 @@ bitflags! {
         /// DEC private mode 69 (DECLRMM): `CSI Pl ; Pr s` sets the left
         /// and right margins instead of saving the cursor.
         const LEFT_RIGHT_MARGIN       = 1 << 26;
+        /// DEC private mode 2031: report a change of the colors.
+        const COLOR_SCHEME_UPDATES    = 1 << 27;
         const MOUSE_MODE = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits() | Self::MOUSE_REPORT_X10.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -1772,7 +1774,21 @@ impl<U: EventListener> Crosswords<U> {
     /// `dynamic_color_sequence`. Set at creation and whenever the
     /// configuration changes it.
     pub fn set_default_colors(&mut self, colors: crate::config::colors::term::List) {
+        let was_dark = self.dark_theme();
         self.default_colors = Some(colors);
+        if self.mode.contains(Mode::COLOR_SCHEME_UPDATES)
+            && was_dark.is_some_and(|was| self.dark_theme() != Some(was))
+        {
+            self.report_color_scheme();
+        }
+    }
+
+    /// Whether the user's theme is a dark one; `None` before the host said
+    /// what it looks like. A background the program set is its own affair:
+    /// told of that one, it would answer itself.
+    fn dark_theme(&self) -> Option<bool> {
+        let [r, g, b, _] = self.default_colors?[NamedColor::Background as usize];
+        Some(0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5)
     }
 
     /// Answer the program: handed to the PTY's writer, or sent as an
@@ -4616,6 +4632,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
             }
             NamedPrivateMode::BlinkingCursor => {}
             NamedPrivateMode::GraphemeCluster => self.mode.insert(Mode::GRAPHEME_CLUSTER),
+            NamedPrivateMode::ColorSchemeUpdates => {
+                self.mode.insert(Mode::COLOR_SCHEME_UPDATES)
+            }
             NamedPrivateMode::SyncUpdate => {
                 self.mode.insert(Mode::SYNC_UPDATE);
                 self.sync_update_started = Some(crate::time::Instant::now());
@@ -4714,6 +4733,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
             }
             NamedPrivateMode::BlinkingCursor => {}
             NamedPrivateMode::GraphemeCluster => self.mode.remove(Mode::GRAPHEME_CLUSTER),
+            NamedPrivateMode::ColorSchemeUpdates => {
+                self.mode.remove(Mode::COLOR_SCHEME_UPDATES)
+            }
             NamedPrivateMode::SyncUpdate => self.end_sync_update(),
         }
     }
@@ -4767,6 +4789,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
                 }
                 NamedPrivateMode::BracketedPaste => {
                     self.mode.contains(Mode::BRACKETED_PASTE).into()
+                }
+                NamedPrivateMode::ColorSchemeUpdates => {
+                    self.mode.contains(Mode::COLOR_SCHEME_UPDATES).into()
                 }
                 NamedPrivateMode::GraphemeCluster => {
                     if self.mode.contains(Mode::GRAPHEME_CLUSTER) {
@@ -6094,6 +6119,12 @@ impl<U: EventListener> Handler for Crosswords<U> {
             }
             _ => debug!("unknown device status query: {}", arg),
         };
+    }
+
+    fn report_color_scheme(&mut self) {
+        if let Some(dark) = self.dark_theme() {
+            self.reply(format!("\x1b[?997;{}n", if dark { 1 } else { 2 }));
+        }
     }
 
     #[inline]

@@ -207,6 +207,7 @@ const PRIVATE_MODES: &[(Mode, u16)] = &[
     (Mode::BRACKETED_PASTE, 2004),
     (Mode::SYNC_UPDATE, 2026),
     (Mode::GRAPHEME_CLUSTER, 2027),
+    (Mode::COLOR_SCHEME_UPDATES, 2031),
     (Mode::SIXEL_DISPLAY, 80),
     (Mode::SIXEL_PRIV_PALETTE, 1070),
     (Mode::SIXEL_CURSOR_TO_THE_RIGHT, 8452),
