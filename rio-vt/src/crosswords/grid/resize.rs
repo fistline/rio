@@ -547,6 +547,11 @@ impl Grid<Square> {
                         match other {
                             Ok((cells, _)) | Err(cells) => stream.give_back(cells),
                         }
+                        // Half a wide char is none.
+                        if !reflow && row[Column(columns - 1)].wide() == Wide::Wide {
+                            row[Column(columns - 1)] = Square::default();
+                            row.marks_mut().remove(columns - 1);
+                        }
                         if reflow
                             && i == cursor_i
                             && cursor_at.is_none()

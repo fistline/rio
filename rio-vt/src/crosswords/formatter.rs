@@ -3231,7 +3231,7 @@ mod snapshot_tests {
                 .map(|c| t.term.grid[Line(line)][Column(c)].c())
                 .collect()
         };
-        assert_eq!(row(&b, 1).trim_end_matches(['\0', ' ']), " y");
+        assert_eq!(row(&b, 1).replace('\0', " ").trim_end(), " y");
         assert_eq!(row(&b, 0), row(&a, 0).replace('\0', " "));
         assert_eq!(a.cursor(), b.cursor());
     }

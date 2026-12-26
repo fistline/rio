@@ -3142,8 +3142,7 @@ impl<U: EventListener> Crosswords<U> {
         if width == 2 {
             if self.grid.cursor.pos.col + 1 >= columns {
                 if self.mode.contains(Mode::LINE_WRAP) {
-                    self.write_wrap_padding(true);
-                    self.wrapline();
+                    self.wrap_wide(true);
                 } else {
                     self.grid.cursor.should_wrap = true;
                     return;
@@ -3435,9 +3434,7 @@ impl<U: EventListener> Crosswords<U> {
 
             self.grid.cursor.pos.col = Column(base_col);
             self.grid.cursor.should_wrap = false;
-            self.write_wrap_padding(limit == columns);
-
-            self.wrapline();
+            self.wrap_wide(limit == columns);
 
             let new_row = self.grid.cursor.pos.row;
             let left = self.grid.cursor.pos.col.0;
@@ -3500,6 +3497,41 @@ impl<U: EventListener> Crosswords<U> {
             cell.set_wide(crate::crosswords::square::Wide::LeadingSpacer);
         }
         cell.set_protected(false);
+    }
+
+    /// Wrap for a wide char that does not fit: the padding, then the next
+    /// row with the pair's two cells cleared. Written over a wide char that
+    /// is there, the first half of the new pair would clear the second, and
+    /// the padding with it.
+    fn wrap_wide(&mut self, leading: bool) {
+        self.write_wrap_padding(leading);
+        // A region of one row drops the row that is left.
+        let region = &self.scroll_region;
+        let dropped = self.grid.cursor.pos.row + 1 == region.end
+            && region.end - region.start <= 1
+            && (region.start > 0 || self.mode.contains(Mode::ALT_SCREEN));
+        self.wrapline();
+
+        let Pos { row, col } = self.grid.cursor.pos;
+        let pair = [col, col + 1].map(|col| self.grid[row][col].wide());
+        if pair == [Wide::Narrow; 2] {
+            return;
+        }
+        let bg = self.grid.template_style().bg;
+        let blank = self.grid.blank_with_bg(bg);
+        self.split_wide_seam(row, col.0, blank);
+        self.split_wide_seam(row, col.0 + 2, blank);
+        let mut cells = self.grid.row_mut(row);
+        for col in [col, col + 1] {
+            let wrapline = cells[col].wrapline();
+            cells[col] = Square::default();
+            cells[col].set_wrapline(wrapline);
+        }
+        cells.marks().clear_range(col.0, col.0 + 2);
+        if leading && !dropped {
+            let last = self.grid.last_column();
+            self.grid[row - 1i32][last].set_wide(Wide::LeadingSpacer);
+        }
     }
 
     /// Shrink the wide pair preceding the cursor back to a narrow cell,
@@ -5533,19 +5565,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
             let line = self.grid.cursor.pos.row;
             let col = self.grid.cursor.pos.col.0;
             let right = self.horizontal_margins.end;
-            if right < columns {
-                // As ICH: a wide char the shift cuts at the right margin
-                // goes blank.
-                if col + width < right {
-                    self.insert_cells_in_row(line, col, right, width);
-                }
-            } else {
-                self.grid.row_mut(line).insert_cells(
-                    col,
-                    right,
-                    width,
-                    Square::default(),
-                );
+            // As ICH: a wide char the shift cuts at the edge goes blank.
+            if col + width < right {
+                self.insert_cells_in_row(line, col, right, width);
             }
         }
 
@@ -5581,8 +5603,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
                     // fit in this row. Mark it as LeadingSpacer post-write,
                     // at the screen's edge only: one at a right margin
                     // doesn't lead into the next row.
-                    self.write_wrap_padding(right == columns);
-                    self.wrapline();
+                    self.wrap_wide(right == columns);
                     right = self.right_limit();
                 } else {
                     // Prevent out of bounds crash when linewrapping is disabled.
@@ -6063,8 +6084,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
             ClearMode::Above => {
                 let cursor = self.grid.cursor.pos;
 
-                // If clearing more than one line.
-                if cursor.row > 1 {
+                if cursor.row > 0 {
                     // Fully clear all lines before the current line.
                     self.grid.reset_region(..cursor.row);
                 }
