@@ -55,6 +55,12 @@ pub struct Grid<T> {
     /// Last saved cursor.
     pub saved_cursor: Cursor<T>,
 
+    /// What rows are cleared to: the pen's background and nothing else of it
+    /// (BCE). Kept up by [`Self::sync_template_style`].
+    blank: T,
+    /// The background `blank` was made from.
+    blank_bg: crate::config::colors::AnsiColor,
+
     /// Whether origin mode (DECOM) was set when `saved_cursor` was saved:
     /// DECSC saves it with the cursor and DECRC restores it. Per screen,
     /// like the saved cursor; off when nothing was saved.
@@ -359,6 +365,8 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
             semantic: Default::default(),
             display_offset: 0,
             saved_cursor: Cursor::default(),
+            blank: T::default(),
+            blank_bg: Style::default().bg,
             saved_origin: false,
             protected_mode: Default::default(),
             cursor: Cursor::default(),
@@ -435,7 +443,7 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
             for i in (region.start.0..region.end.0).map(Line::from) {
-                self.raw.row_mut_discard(i).reset(&self.cursor.template);
+                self.raw.row_mut_discard(i).reset(&self.blank);
             }
 
             return false;
@@ -464,7 +472,7 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
 
             // Ensure all new lines are fully cleared.
             for i in (0..positions).map(Line::from) {
-                self.raw.row_mut_discard(i).reset(&self.cursor.template);
+                self.raw.row_mut_discard(i).reset(&self.blank);
             }
 
             // Swap the fixed lines at the top back into position.
@@ -480,7 +488,7 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
 
             let range = region.start.0..(region.start + positions).0;
             for line in range.rev().map(Line::from) {
-                self.raw.row_mut_discard(line).reset(&self.cursor.template);
+                self.raw.row_mut_discard(line).reset(&self.blank);
             }
         }
 
@@ -517,7 +525,7 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {
-                self.raw.row_mut_discard(i).reset(&self.cursor.template);
+                self.raw.row_mut_discard(i).reset(&self.blank);
             }
 
             return false;
@@ -579,9 +587,9 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
         // Ensure all new lines are fully cleared.
         for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
             if rotated {
-                self.raw.blank_line(i, &self.cursor.template);
+                self.raw.blank_line(i, &self.blank);
             } else {
-                self.raw.row_mut_discard(i).reset(&self.cursor.template);
+                self.raw.row_mut_discard(i).reset(&self.blank);
             }
         }
 
@@ -606,7 +614,7 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
 
         // Reset rotated lines.
         for line in (0..(self.lines - positions)).map(Line::from) {
-            self.raw.row_mut_discard(line).reset(&self.cursor.template);
+            self.raw.row_mut_discard(line).reset(&self.blank);
         }
     }
 
@@ -618,13 +626,15 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
         self.saved_origin = false;
         self.protected_mode = Default::default();
         self.cursor = Cursor::default();
+        self.blank = T::default();
+        self.blank_bg = Style::default().bg;
         self.semantic = Default::default();
         self.display_offset = 0;
 
         // Reset all visible lines.
         let range = self.topmost_line().0..(self.screen_lines() as i32);
         for line in range.map(Line::from) {
-            self.raw.row_mut_discard(line).reset(&self.cursor.template);
+            self.raw.row_mut_discard(line).reset(&self.blank);
         }
     }
 }
@@ -651,7 +661,7 @@ impl<T: Default> Grid<T> {
         debug_assert!(end <= self.screen_lines() as i32);
 
         for line in (start.0..end.0).map(Line::from) {
-            self.raw.row_mut_discard(line).reset(&self.cursor.template);
+            self.raw.row_mut_discard(line).reset(&self.blank);
         }
     }
 
@@ -868,7 +878,11 @@ impl Grid<Square> {
                 set(id);
             }
         });
-        for template in [&self.cursor.template, &self.saved_cursor.template] {
+        for template in [
+            &self.cursor.template,
+            &self.saved_cursor.template,
+            &self.blank,
+        ] {
             if let Some(id) = id_of(template) {
                 set(id);
             }
@@ -976,6 +990,11 @@ impl Grid<Square> {
             let id = self.intern_style(self.cursor.pending_style);
             self.cursor.template.set_style_id(id);
             self.cursor.style_dirty = false;
+        }
+        let bg = self.cursor.pending_style.bg;
+        if self.blank_bg != bg {
+            self.blank = self.blank_with_bg(bg);
+            self.blank_bg = bg;
         }
     }
 

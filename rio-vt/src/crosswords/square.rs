@@ -655,8 +655,11 @@ impl GridSquare for Square {
 
     #[inline]
     fn reset(&mut self, template: &Self) {
-        let style_id = template.style_id();
-        *self = Square(0).with_style_id(style_id);
+        *self = if template.is_bg_only() {
+            *template
+        } else {
+            Square(0).with_style_id(template.style_id())
+        };
     }
 }
 

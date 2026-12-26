@@ -9181,8 +9181,8 @@ mod tests {
         assert!(matches!(damage, TerminalDamage::Full));
         snap(&mut cw, &damage, &mut rows, &mut row_styles, &mut extras);
         cw.reset_damage();
-        // The alt screen was cleared with the carried blue bg template.
-        assert_eq!(row_styles[0][0].bg, blue);
+        // The alt screen was cleared with the carried blue background.
+        assert_eq!(rows[0].inner[0].bg_rgb(), (0, 0, 250));
     }
 
     // The copy resolves the styles of the rows it copies into values,
@@ -12198,11 +12198,11 @@ mod tests {
         parser.advance(&mut cw, b"\x1b[44m");
         feed(&mut cw, &mut parser, 20_000, 20_010);
         let last = Line(4);
-        let template_style = cw.grid.cursor.template.style_id();
-        assert_ne!(template_style, crate::crosswords::style::DEFAULT_STYLE_ID);
-        assert_eq!(cw.grid[last][Column(0)].style_id(), template_style);
-        assert_eq!(cw.grid[last][Column(39)].style_id(), template_style);
-        assert!(cw.grid.header(last).has_styles());
+        for col in [0, 39] {
+            let cell = cw.grid[last][Column(col)];
+            assert!(cell.is_bg_only());
+            assert_eq!(cell.bg_palette_index(), 4);
+        }
     }
 
     #[test]
