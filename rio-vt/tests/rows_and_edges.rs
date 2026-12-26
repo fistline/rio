@@ -139,6 +139,59 @@ fn a_char_widened_at_the_edge_moves_over_a_wide_one() {
     }
 }
 
+/// Outside the margins the last row does not scroll: the wrap goes back to
+/// the left margin of the same row, and there may be none above it.
+#[test]
+fn a_wide_char_that_wraps_outside_the_margins_stays_on_the_row() {
+    for char in ["\u{26a0}\u{fe0f}", "\u{2705}"] {
+        for rows in [1, 3] {
+            let input = format!("\x1b[?69h\x1b[;2s\x1b[{rows};1H한\x1b[{rows};6Hx{char}");
+            let t = term(7, rows, &input);
+            let last = rows as i32 - 1;
+            assert_eq!(t.wide(last, 0), Wide::Wide, "{char} on {rows}");
+            assert!(t.text(last).starts_with(char.chars().next().unwrap()));
+            assert_eq!(t.wide(last, 6), Wide::Narrow, "{char} on {rows}");
+            assert!(!t.wraps(last), "{char} on {rows}");
+        }
+    }
+    // Nor below the region.
+    let t = term(4, 3, "\x1b[1;2r\x1b[3;1Habcdef");
+    assert_eq!(t.text(2), "efcd");
+    assert!(!t.wraps(2));
+}
+
+/// Set for the screen as it was before it got shorter.
+#[test]
+fn a_region_below_the_screen_is_none() {
+    let mut t = term(6, 3, "\x1b[4;9r1\r\n2\r\n3\r\n4");
+    assert_eq!(t.screen(), ["2", "3", "4"]);
+    t.feed("\x1b[2;9r\x1b[3;1Hx\r\ny");
+    assert_eq!(t.screen(), ["2", "x", "y"]);
+}
+
+/// The rest of the line is cut with the rows below the cursor.
+#[test]
+fn a_shorter_screen_ends_the_line_it_cuts() {
+    let mut t = term(4, 4, "abcdefghij\x1b[H");
+    t.size(4, 2);
+    assert_eq!(t.screen(), ["abcd", "efgh"]);
+    assert!(t.wraps(0) && !t.wraps(1));
+}
+
+/// A deletion shifts the end of a wrapped row inwards: cut there by a
+/// narrower screen, the row does not go on in the next line.
+#[test]
+fn a_deletion_takes_the_end_of_the_wrap_with_it() {
+    for edit in ["\x1b[P", "\x1b['~"] {
+        let mut t = term(6, 3, "abcdefgh\r\nxyz");
+        t.feed(&format!("\x1b[1;1H{edit}"));
+        assert!(!t.wraps(0), "{edit:?}");
+        t.size(5, 3);
+        assert_eq!(t.text(0), "bcdef");
+        assert!(!t.wraps(0), "{edit:?}");
+    }
+}
+
 #[test]
 fn a_wide_char_pushed_over_the_edge_by_an_insert_goes() {
     let t = term(6, 2, "aaaa한\x1b[1;1H\x1b[4hb");

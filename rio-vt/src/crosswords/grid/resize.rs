@@ -182,6 +182,16 @@ impl Grid<Square> {
         self.raw.rotate((self.lines - target) as isize);
         self.raw.shrink_visible_lines(target);
         self.lines = target;
+        // Rows below the cursor are cut: what a line went on in is gone.
+        let last = Line(target as i32 - 1);
+        if self.wraps(last) {
+            let edge = Column(self.columns - 1);
+            let cell = &mut self[last][edge];
+            cell.set_wrapline(false);
+            if cell.wide() == Wide::LeadingSpacer {
+                cell.set_wide(Wide::Narrow);
+            }
+        }
         // Rows moved into history above; same defensive clamp as
         // `grow_lines` and the column reflows.
         self.display_offset = min(self.display_offset, self.history_size());

@@ -1618,8 +1618,8 @@ impl<U: EventListener> Crosswords<U> {
         }
 
         // A row wraps onto the next only at the screen's edge, not at a
-        // right margin short of it.
-        if self.grid.cursor.pos.col == self.grid.last_column() {
+        // right margin short of it, and only if the cursor gets there.
+        if self.grid.cursor.pos.col == self.grid.last_column() && self.wrap_leaves_row() {
             self.grid.cursor_cell().set_wrapline(true);
         }
 
@@ -1645,6 +1645,19 @@ impl<U: EventListener> Crosswords<U> {
                     crate::crosswords::grid::row::SemanticPrompt::PromptContinuation,
                 );
             }
+        }
+    }
+
+    /// Whether a wrap goes on in another row. On the last row of the region
+    /// but outside the left and right margins, and on the screen's last row
+    /// below the region, nothing scrolls: it goes on in the same one.
+    #[inline]
+    fn wrap_leaves_row(&self) -> bool {
+        let next = self.grid.cursor.pos.row + 1;
+        if next == self.scroll_region.end {
+            self.cursor_in_horizontal_margins()
+        } else {
+            next < self.grid.screen_lines()
         }
     }
 
@@ -2754,8 +2767,9 @@ impl<U: EventListener> Crosswords<U> {
     /// its cells (ICH, DCH, and DECIC and DECDC per row) leaves the text
     /// it wrapped with something else, and a reflow would otherwise join
     /// lines that were never one. An edit that ends at a right margin
-    /// doesn't reach the last cell, where the flag lives, so it's cleared
-    /// here; one to the screen's edge overwrites that cell itself.
+    /// doesn't reach the last cell, where the flag lives, and a deletion to
+    /// the screen's edge moves that cell, so it's cleared here; an
+    /// insertion to the edge overwrites it.
     /// A leading spacer only exists for a wide character that wrapped, so
     /// it goes with the flag.
     fn reset_row_wrap(&mut self, line: Line) {
@@ -2834,12 +2848,11 @@ impl<U: EventListener> Crosswords<U> {
         self.split_wide_seam(line, col, blank);
         self.split_wide_seam(line, col + count, blank);
         self.split_wide_seam(line, right, blank);
+        // Before the shift: the last cell would take the flag along.
+        self.reset_row_wrap(line);
         let mut row = self.grid.row_mut(line);
         row.or_has_styles(blank.carries_style());
         row.delete_cells(col, right, count, blank);
-        if right < self.grid.columns() {
-            self.reset_row_wrap(line);
-        }
     }
 
     /// The left and right margins back at the screen's edges.
@@ -3554,7 +3567,8 @@ impl<U: EventListener> Crosswords<U> {
     /// pen's protection: a selective erase always reaches it, even after
     /// the pair it belonged to is broken or moved to another row. It is a
     /// `LeadingSpacer` only at the screen's edge (`leading`): one at a
-    /// right margin doesn't lead into the next row.
+    /// right margin doesn't lead into the next row, nor does any where the
+    /// wide char comes after a left margin.
     fn write_wrap_padding(&mut self, leading: bool) {
         self.write_at_cursor(' ');
         let cell = self.grid.cursor_cell();
@@ -3569,15 +3583,14 @@ impl<U: EventListener> Crosswords<U> {
     /// is there, the first half of the new pair would clear the second, and
     /// the padding with it.
     fn wrap_wide(&mut self, leading: bool) {
+        let leading =
+            leading && self.horizontal_margins.start == 0 && self.wrap_leaves_row();
         self.write_wrap_padding(leading);
-        // A region of one row drops the row that is left.
-        let region = &self.scroll_region;
-        let dropped = self.grid.cursor.pos.row + 1 == region.end
-            && region.end - region.start <= 1
-            && (region.start > 0 || self.mode.contains(Mode::ALT_SCREEN));
         self.wrapline();
 
         let Pos { row, col } = self.grid.cursor.pos;
+        // Always so on a row that a scroll brought in: past this, the row
+        // above is the one that was left.
         let pair = [col, col + 1].map(|col| self.grid[row][col].wide());
         if pair == [Wide::Narrow; 2] {
             return;
@@ -3593,7 +3606,7 @@ impl<U: EventListener> Crosswords<U> {
             cells[col].set_wrapline(wrapline);
         }
         cells.marks().clear_range(col.0, col.0 + 2);
-        if leading && !dropped {
+        if leading {
             let last = self.grid.last_column();
             self.grid[row - 1i32][last].set_wide(Wide::LeadingSpacer);
         }
@@ -6679,7 +6692,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
         // Fallback to the last line as default.
         let bottom = bottom.unwrap_or_else(|| self.grid.screen_lines());
 
-        if top >= bottom {
+        // One that begins below the screen (set for a taller one) is none,
+        // too: an empty region would stop the screen from scrolling.
+        if top >= bottom || top > self.grid.screen_lines() {
             warn!("Invalid scrolling region: ({};{})", top, bottom);
             return;
         }
