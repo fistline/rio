@@ -1,0 +1,292 @@
+//! What a row keeps when the rows around it move, and what happens at the
+//! last column: blank rows, wide characters, wraps, and the two cursors.
+use rio_vt::ansi::CursorShape;
+use rio_vt::crosswords::grid::Dimensions;
+use rio_vt::crosswords::pos::{Column, Line};
+use rio_vt::crosswords::square::Wide;
+use rio_vt::crosswords::style::Style;
+use rio_vt::crosswords::{Crosswords, CrosswordsSize};
+use rio_vt::event::{EventListener, RioEvent, VoidListener, WindowId};
+use rio_vt::performer::handler::Processor;
+use std::sync::{Arc, Mutex};
+
+struct Term<L: EventListener = VoidListener> {
+    vt: Crosswords<L>,
+    parser: Processor,
+}
+
+fn term(cols: usize, rows: usize, input: &str) -> Term {
+    let mut t = Term {
+        vt: Crosswords::new(
+            CrosswordsSize::new(cols, rows),
+            CursorShape::Block,
+            VoidListener {},
+            WindowId::from(0),
+            0,
+            100,
+        ),
+        parser: Processor::default(),
+    };
+    t.feed(input);
+    t
+}
+
+impl<L: EventListener> Term<L> {
+    fn feed(&mut self, input: &str) {
+        self.parser.advance(&mut self.vt, input.as_bytes());
+    }
+
+    fn size(&mut self, cols: usize, rows: usize) {
+        self.vt.resize(CrosswordsSize::new(cols, rows));
+    }
+
+    /// The row as it is read: a wide character once, blanks as spaces.
+    fn text(&self, line: i32) -> String {
+        let cells = self.vt.grid.row(Line(line)).cells();
+        let text: String = cells
+            .iter()
+            .filter(|cell| cell.wide() != Wide::Spacer)
+            .map(|cell| if cell.c() == '\0' { ' ' } else { cell.c() })
+            .collect();
+        text.trim_end().to_string()
+    }
+
+    fn screen(&self) -> Vec<String> {
+        let rows = self.vt.grid.screen_lines() as i32;
+        (0..rows).map(|line| self.text(line)).collect()
+    }
+
+    fn style(&self, line: i32, col: usize) -> Style {
+        self.vt
+            .grid
+            .style_of(&self.vt.grid.row(Line(line)).cells()[col])
+    }
+
+    fn wraps(&self, line: i32) -> bool {
+        let row = self.vt.grid.row(Line(line));
+        row.cells().last().is_some_and(|cell| cell.wrapline())
+    }
+
+    fn wide(&self, line: i32, col: usize) -> Wide {
+        self.vt.grid.row(Line(line)).cells()[col].wide()
+    }
+}
+
+/// Rows that scroll in, and the rest of an erased screen, take the pen's
+/// background and nothing else of it.
+#[test]
+fn a_blank_row_takes_only_the_background() {
+    use rio_vt::config::colors::AnsiColor;
+    let pen = "\x1b[7;4;9;31;44m";
+    for (what, input) in [
+        ("line feed", format!("a\r\nb\r\nc{pen}\n")),
+        ("IL", format!("a\r\nb\r\nc\x1b[3;1H{pen}\x1b[L")),
+        ("SU", format!("{pen}\x1b[S")),
+        ("ED 2", format!("a\r\nb\r\nc\r\nd{pen}\x1b[2J")),
+    ] {
+        let t = term(4, 3, &input);
+        for col in [0, 3] {
+            let style = t.style(2, col);
+            let blue = Style {
+                bg: AnsiColor::Indexed(4),
+                ..Style::default()
+            };
+            assert_eq!(style, blue, "{what}, column {col}");
+        }
+    }
+    // The default background leaves nothing at all.
+    let t = term(4, 3, "a\r\nb\r\nc\x1b[7;31m\n");
+    assert_eq!(t.style(2, 0), Style::default());
+    // The pen itself is as it was.
+    let mut t = term(4, 3, "a\r\nb\r\nc\x1b[4m\n");
+    t.feed("x");
+    let underline = rio_vt::crosswords::style::StyleFlags::UNDERLINE;
+    assert!(t.style(2, 1).flags.contains(underline));
+}
+
+#[test]
+fn erasing_above_takes_the_first_row_too() {
+    let t = term(10, 3, "first\r\nsecond\r\nthird\x1b[2;3H\x1b[1J");
+    assert_eq!(t.screen(), ["", "   ond", "third"]);
+}
+
+/// Text typed where the alternate screen lost half of a wide character
+/// loses nothing of its own.
+#[test]
+fn half_a_wide_char_at_the_new_edge_is_blank() {
+    let mut t = term(6, 2, "\x1b[?1049h\x1b[Haaaa한");
+    t.size(5, 2);
+    assert_eq!(t.wide(0, 4), Wide::Narrow);
+    t.feed("\x1b[Habcde");
+    assert_eq!(t.screen()[0], "abcde");
+}
+
+/// ⚠️ and ❤️ take a second column after they are written: at the edge they
+/// move to the next row, over whatever is there.
+#[test]
+fn a_char_widened_at_the_edge_moves_over_a_wide_one() {
+    for (what, char) in [("widened", "\u{26a0}\u{fe0f}"), ("wide", "\u{2705}")] {
+        for under in ["한글", " 한글", "ab"] {
+            let t = term(6, 2, &format!("\x1b[2;1H{under}\x1b[1;1Hxxxxx{char}!"));
+            let first = char.chars().next().unwrap();
+            let row: Vec<char> = t.text(1).chars().take(2).collect();
+            assert_eq!(row, [first, '!'], "{what} over {under:?}");
+            assert_eq!(t.wide(1, 0), Wide::Wide, "{what} over {under:?}");
+            // The hole it left is no space of the text.
+            assert_eq!(t.wide(0, 5), Wide::LeadingSpacer, "{what} over {under:?}");
+            assert!(t.wraps(0));
+        }
+    }
+}
+
+#[test]
+fn a_wide_char_pushed_over_the_edge_by_an_insert_goes() {
+    let t = term(6, 2, "aaaa한\x1b[1;1H\x1b[4hb");
+    assert_eq!(t.text(0), "baaaa");
+    assert_eq!(t.wide(0, 5), Wide::Narrow);
+}
+
+/// A row wraps into the row after it, not into whatever comes there.
+#[test]
+fn moving_the_rest_of_a_line_away_ends_it() {
+    let wrapped = "0123456789wrapped\r\nnext";
+    for (what, edit, row, still) in [
+        ("DL of the rest", "\x1b[2;1H\x1b[M", 0, false),
+        ("IL before the rest", "\x1b[2;1H\x1b[L", 0, false),
+        ("SU below it", "\x1b[2;4r\x1b[S", 0, false),
+        ("SD below it", "\x1b[2;4r\x1b[T", 0, false),
+        (
+            "LF at the end of a region",
+            "\x1b[2;3r\x1b[3;1H\n",
+            0,
+            false,
+        ),
+        ("RI at the top", "\x1b[H\x1bM", 1, true),
+        ("DL after it", "\x1b[3;1H\x1b[M", 0, true),
+    ] {
+        let mut t = term(10, 4, wrapped);
+        assert!(t.wraps(0));
+        t.feed(edit);
+        assert_eq!(t.wraps(row), still, "{what}");
+    }
+    // The bottom row of a region whose next row stays outside.
+    let mut t = term(10, 4, "\x1b[2;1H0123456789wrapped");
+    t.feed("\x1b[1;2r\x1b[S");
+    assert_eq!(t.text(0), "0123456789");
+    assert!(!t.wraps(0));
+    // A character that wraps on the last row scrolls the screen, and its line goes on.
+    let t = term(10, 2, "a\r\n0123456789wrapped");
+    assert_eq!(t.screen(), ["0123456789", "wrapped"]);
+    assert!(t.wraps(0));
+}
+
+/// The saved cursor is on the character it was saved on.
+#[test]
+fn the_saved_cursor_stays_with_its_text() {
+    // Saved on the `Z` of the second line.
+    let input = "0123456789abcdefg\r\nxxxxxxxxxxxxxxZ\x08\x1b7\r\nlast";
+    for sizes in [
+        &[(12, 6)][..],
+        &[(7, 6), (20, 6)],
+        &[(40, 6)],
+        &[(9, 6), (33, 6), (20, 6)],
+        &[(20, 3)],
+    ] {
+        let mut t = term(20, 6, input);
+        for &(cols, rows) in sizes {
+            t.size(cols, rows);
+            t.feed("\x1b8");
+            let at = t.vt.grid.cursor.pos;
+            let cell = t.vt.grid.row(at.row).cells()[at.col.0];
+            assert_eq!(cell.c(), 'Z', "{sizes:?} at {cols}x{rows}");
+        }
+    }
+}
+
+/// The cursor's row was counted, not known, and came out below the screen:
+/// the resize itself then read a row that is not there.
+#[test]
+fn a_narrow_screen_keeps_the_cursor_on_it() {
+    let programs: [(_, _, &str, &[(usize, usize)]); 3] = [
+        (
+            24,
+            3,
+            "ewhkchh egaotjctlr 한글exnyneqoftx한글hetcwmn한글\n\x1b8",
+            &[(30, 1), (3, 7)],
+        ),
+        (
+            14,
+            3,
+            "\n skqrrxki日 adiuec jficrzadqa\n\x1b[r",
+            &[(20, 1), (5, 8)],
+        ),
+        (18, 8, "\n\n\x1b[11Isa\x1b[3H\n", &[(28, 3), (4, 7)]),
+    ];
+    for (cols, rows, input, sizes) in programs {
+        let mut t = term(cols, rows, input);
+        for &(cols, rows) in sizes {
+            t.size(cols, rows);
+            let pos = t.vt.grid.cursor.pos;
+            assert!((0..rows as i32).contains(&pos.row.0), "{cols}x{rows}");
+            assert!(pos.col < Column(cols), "{cols}x{rows}");
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Replies(Arc<Mutex<Vec<String>>>);
+impl EventListener for Replies {
+    fn send_event(&self, event: RioEvent, _: WindowId) {
+        if let RioEvent::PtyWrite(_, text) = event {
+            self.0.lock().unwrap().push(text);
+        }
+    }
+}
+
+/// `CSI ? 996 n` asks whether the colors are dark, and mode 2031 asks to be
+/// told when they change.
+#[test]
+fn programs_hear_of_the_color_scheme() {
+    use rio_vt::config::colors::{term::List, NamedColor};
+    let replies = Replies::default();
+    let mut t = Term {
+        vt: Crosswords::new(
+            CrosswordsSize::new(10, 2),
+            CursorShape::Block,
+            replies.clone(),
+            WindowId::from(0),
+            0,
+            100,
+        ),
+        parser: Processor::default(),
+    };
+    let said = || std::mem::take(&mut *replies.0.lock().unwrap());
+    let theme = |background: f32| {
+        let mut colors = List::default();
+        colors[NamedColor::Background as usize] =
+            [background, background, background, 1.];
+        colors
+    };
+    // Nobody said what it looks like: no answer rather than a wrong one.
+    t.feed("\x1b[?996n");
+    assert_eq!(said(), [""; 0]);
+    t.vt.set_default_colors(theme(0.1));
+    t.feed("\x1b[?996n");
+    assert_eq!(said(), ["\x1b[?997;1n"]);
+    t.vt.set_default_colors(theme(0.9));
+    assert_eq!(said(), [""; 0], "not asked to be told");
+    t.feed("\x1b[?2031h\x1b[?2031$p");
+    assert_eq!(said(), ["\x1b[?2031;1$y"]);
+    t.vt.set_default_colors(theme(0.1));
+    assert_eq!(said(), ["\x1b[?997;1n"]);
+    t.vt.set_default_colors(theme(0.1));
+    assert_eq!(said(), [""; 0], "nothing changed");
+    t.vt.set_default_colors(theme(0.2));
+    assert_eq!(said(), [""; 0], "still a dark one");
+    // The program's own background is not the user's theme.
+    t.feed("\x1b]11;#ffffff\x07\x1b[?996n");
+    assert_eq!(said(), ["\x1b[?997;1n"]);
+    t.feed("\x1b[?2031l");
+    t.vt.set_default_colors(theme(0.9));
+    assert_eq!(said(), [""; 0]);
+}
