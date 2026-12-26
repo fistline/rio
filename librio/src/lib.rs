@@ -1662,6 +1662,16 @@ impl Surface {
         self.terminal.lock().history_size()
     }
 
+    /// The ids ([`RenderState::row_id`]) of the rows above the primary
+    /// screen, whichever screen is up.
+    pub fn primary_scrollback(&self) -> std::ops::Range<u64> {
+        use rio_vt::crosswords::grid::Dimensions;
+        let terminal = self.terminal.lock();
+        let grid = terminal.primary_grid();
+        let oldest = grid.lines_evicted();
+        oldest..oldest + grid.history_size() as u64
+    }
+
     /// Serialize scrollback + screen to a byte stream that reconstructs
     /// content, SGR styling, and OSC 8 hyperlinks when replayed into a
     /// same-width terminal (`inject_output`). The style state machine is

@@ -3716,7 +3716,7 @@ impl<U: EventListener> Crosswords<U> {
             dst[y].copy_from_ref(src);
             dst[y].set_dirty(true);
             self.grid.resolve_row_styles(src, &mut row_styles[y]);
-            self.refresh_row_extras(src, extras);
+            Self::refresh_row_extras(&self.grid, src, extras);
             self.grid.raw.set_dirty(Line(row_idx), false);
         }
         scroll
@@ -3748,13 +3748,23 @@ impl<U: EventListener> Crosswords<U> {
             }
             dst[i].set_dirty(true);
             self.grid.resolve_row_styles(src, &mut row_styles[i]);
-            self.refresh_row_extras(src, extras);
+            Self::refresh_row_extras(&self.grid, src, extras);
             self.grid.raw.set_dirty(Line(row_idx), false);
         }
         None
     }
 
-    /// Copy `count` grid rows starting at `start` (negative lines are
+    /// The primary screen with its scrollback, whichever screen is up.
+    pub fn primary_grid(&self) -> &Grid<Square> {
+        if self.mode.contains(Mode::ALT_SCREEN) {
+            &self.inactive_grid
+        } else {
+            &self.grid
+        }
+    }
+
+    /// Copy `count` rows of `grid` (one of this terminal's: `grid` or
+    /// [`Self::primary_grid`]) starting at `start` (negative lines are
     /// scrollback, as in `grid[Line]`) into `dst`, with their styles and
     /// extras, the way [`Self::snapshot_visible`] copies the viewport,
     /// but leaving the damage and every row's dirty bit alone: it reads
@@ -3763,6 +3773,7 @@ impl<U: EventListener> Crosswords<U> {
     /// lie within the scrollback and the screen.
     pub fn snapshot_lines(
         &self,
+        grid: &Grid<Square>,
         start: Line,
         count: usize,
         dst: &mut Vec<Row<Square>>,
@@ -3773,14 +3784,14 @@ impl<U: EventListener> Crosswords<U> {
         row_styles.resize_with(count, Vec::new);
         extras.clear();
         for i in 0..count {
-            let src = self.grid.row(Line(start.0 + i as i32));
+            let src = grid.row(Line(start.0 + i as i32));
             match dst.get_mut(i) {
                 Some(row) => row.copy_from_ref(src),
                 None => dst.push(Row::from_ref(src)),
             }
             dst[i].set_dirty(true);
-            self.grid.resolve_row_styles(src, &mut row_styles[i]);
-            self.refresh_row_extras(src, extras);
+            grid.resolve_row_styles(src, &mut row_styles[i]);
+            Self::refresh_row_extras(grid, src, extras);
         }
     }
 
@@ -3789,7 +3800,7 @@ impl<U: EventListener> Crosswords<U> {
     /// (writers copy-on-write into fresh ids), so an overwrite here only
     /// ever swaps which immutable content a row's ids resolve to.
     fn refresh_row_extras(
-        &self,
+        grid: &Grid<Square>,
         row: crate::crosswords::grid::view::RowRef<'_, Square>,
         extras: &mut rustc_hash::FxHashMap<u16, crate::crosswords::square::Extras>,
     ) {
@@ -3798,7 +3809,7 @@ impl<U: EventListener> Crosswords<U> {
         }
         for sq in row {
             if let Some(id) = sq.extras_id_checked() {
-                if let Some(live) = self.grid.extras_table.get(id) {
+                if let Some(live) = grid.extras_table.get(id) {
                     extras.insert(id, live.clone());
                 }
             }

@@ -82,3 +82,28 @@ fn reading_rows_leaves_the_live_damage_to_the_viewport_state() {
     assert_eq!(rows.text_row(0), "z");
     assert_eq!(rows.row_id(0), 1);
 }
+
+/// While a full-screen program runs, the rows of the primary screen are read
+/// as before it started, also after the size changed under it.
+#[test]
+fn the_primary_rows_are_read_under_the_alternate_screen() {
+    let s = surface(100);
+    s.inject_output(b"r0\r\nr1\r\nr2\r\nr3\r\n\x1b]8;;https://e.x\x07r4 long line");
+    s.inject_output(b"\x1b]8;;\x07\x1b[?1049h\x1b[Hfull");
+    let mut rows = RenderState::new(&s);
+    let read = |rows: &mut RenderState| -> Vec<String> {
+        rows.update_primary_rows(0, 100);
+        (0..rows.lines()).map(|l| rows.text_row(l)).collect()
+    };
+    assert_eq!(s.primary_scrollback(), 0..3);
+    assert_eq!(
+        read(&mut rows),
+        ["r0", "r1", "r2", "r3", "r4 long li", "ne"]
+    );
+    assert_eq!(rows.link_at(4, 0), Some("https://e.x"));
+    assert_eq!(rows.update_rows(0, 100), 0..3, "the alternate screen's own");
+    s.resize(6, 3, 0, 0);
+    assert_eq!(s.primary_scrollback(), 0..3);
+    let narrow = ["r0", "r1", "r2", "r3", "r4 lon", "g line"];
+    assert_eq!(read(&mut rows), narrow);
+}

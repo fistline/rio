@@ -682,22 +682,49 @@ impl RenderState {
     /// cursor, selection and images are those of the last
     /// [`Self::update`]; a later `update` returns to the viewport.
     pub fn update_rows(&mut self, first_id: u64, count: usize) -> std::ops::Range<u64> {
+        self.read_rows(first_id, count, false)
+    }
+
+    /// [`Self::update_rows`] of the primary screen and its scrollback, also
+    /// while the alternate screen is up: for a host that keeps the rows that
+    /// leave the scrollback here.
+    pub fn update_primary_rows(
+        &mut self,
+        first_id: u64,
+        count: usize,
+    ) -> std::ops::Range<u64> {
+        self.read_rows(first_id, count, true)
+    }
+
+    fn read_rows(
+        &mut self,
+        first_id: u64,
+        count: usize,
+        primary: bool,
+    ) -> std::ops::Range<u64> {
+        use rio_vt::crosswords::grid::Dimensions;
         let term = self.terminal.lock();
-        let base = term.lines_evicted() + term.history_size() as u64;
-        let oldest = term.lines_evicted();
-        let end_of_screen = base + term.screen_lines() as u64;
+        let grid = if primary {
+            term.primary_grid()
+        } else {
+            &term.grid
+        };
+        let oldest = grid.lines_evicted();
+        let base = oldest + grid.history_size() as u64;
+        let end_of_screen = base + grid.screen_lines() as u64;
         let start = first_id.clamp(oldest, end_of_screen);
         let end = first_id
             .saturating_add(count as u64)
             .clamp(start, end_of_screen);
         term.snapshot_lines(
+            grid,
             rio_vt::crosswords::pos::Line((start as i64 - base as i64) as i32),
             (end - start) as usize,
             &mut self.rows,
             &mut self.row_styles,
             &mut self.extras,
         );
-        self.columns = term.grid.columns();
+        self.columns = grid.columns();
         self.rows_from = Some(start);
         start..end
     }
