@@ -470,6 +470,9 @@ impl Grid<Square> {
         // Set when the cursor's cells travel to the next row in the
         // buffered tail, so that row does not shift the cursor again.
         let mut cursor_in_buffered = false;
+        // The row of the new buffer that got the cursor's cell: where the
+        // cursor is, whatever rows the reflow adds or drops around it.
+        let mut cursor_at = None;
         // Blank rows at the bottom of the screen under the cursor: room
         // a wrap can take instead of pushing rows into history. Each
         // row a wrap adds while there is room is paid for by one of
@@ -544,13 +547,20 @@ impl Grid<Square> {
                         match other {
                             Ok((cells, _)) | Err(cells) => stream.give_back(cells),
                         }
-                        if reflow && i == cursor_i && self.cursor.pos.col > columns {
+                        if reflow
+                            && i == cursor_i
+                            && cursor_at.is_none()
+                            && self.cursor.pos.col > columns
+                        {
                             // If there are empty cells before the cursor, we assume it is explicit
                             // whitespace and need to wrap it like normal content.
                             (Vec::new(), Marks::default())
                         } else {
                             // Since it fits, just push the existing line without any reflow.
                             stream.push(row);
+                            if i == cursor_i {
+                                cursor_at.get_or_insert(stream.len() - 1);
+                            }
                             if let Some(r) = remap.as_mut() {
                                 for (p, _) in trackers.drain(..) {
                                     r.new_pos[p] = (stream.len() - 1) as i64;
@@ -602,6 +612,9 @@ impl Grid<Square> {
                     if len == 1 {
                         row[Column(columns - 1)].set_wrapline(true);
                         stream.push(row);
+                        if i == cursor_i {
+                            cursor_at.get_or_insert(stream.len() - 1);
+                        }
                         if let Some(r) = remap.as_mut() {
                             for (p, _) in trackers.drain(..) {
                                 r.new_pos[p] = (stream.len() - 1) as i64;
@@ -644,6 +657,12 @@ impl Grid<Square> {
                 // The cells this push kept on the row: `columns`, less a
                 // wide char the spacer displaced into the next row.
                 let kept = columns - displaced as usize;
+                // Cells not pushed yet hold the cursor.
+                let mut cursor_ahead = i == cursor_i && cursor_at.is_none();
+                if cursor_ahead && self.cursor.pos.col.0 < kept {
+                    cursor_at = Some(stream.len() - 1);
+                    cursor_ahead = false;
+                }
 
                 if wrapped
                     .last()
@@ -658,9 +677,8 @@ impl Grid<Square> {
 
                     // The cursor travels with its cells to the next row,
                     // which then holds it.
-                    if i == cursor_i && self.cursor.pos.col.0 >= kept {
+                    if cursor_ahead {
                         self.cursor.pos.col -= kept;
-                        self.cursor.pos.row += 1;
                         cursor_i -= 1;
                         cursor_in_buffered = true;
                     }
@@ -671,30 +689,19 @@ impl Grid<Square> {
                     break;
                 } else {
                     // This push adds a row. With room below the cursor it
-                    // is paid for from the bottom and nothing above moves,
-                    // so the cursor's row index changes only when the new
-                    // row is above its text. Without room the screen is
-                    // anchored at the bottom and the cursor follows its
-                    // text up.
-                    let on_new_row = i == cursor_i && self.cursor.pos.col.0 >= kept;
-                    if on_new_row {
+                    // is paid for from the bottom and nothing above moves.
+                    // Without room the screen is anchored at the bottom.
+                    if cursor_ahead {
                         // The cursor's cells are on the new row. Since only
                         // a single new line is created, subtract only the
                         // kept cells instead of reflowing it completely.
                         self.cursor.pos.col -= kept;
                     }
-                    let above_cursor = on_new_row || i > cursor_i;
                     // A row added in history changes nothing on the
-                    // screen: it takes no room and moves no cursor.
-                    if i >= self.lines {
-                    } else if room > 0 {
+                    // screen: it takes no room.
+                    if i < self.lines && room > 0 {
                         room -= 1;
                         pull += 1;
-                        if above_cursor {
-                            self.cursor.pos.row += 1;
-                        }
-                    } else if !above_cursor && self.cursor.pos.row > Line(0) {
-                        self.cursor.pos.row -= 1;
                     }
 
                     // Make sure new row is at least as long as new width.
@@ -737,10 +744,12 @@ impl Grid<Square> {
             popped += 1;
         }
         self.display_offset = self.display_offset.saturating_sub(popped);
-        // A row that could not be paid for after all stays, and pushes
-        // everything above it up by one, cursor included.
-        let unpaid = pull - popped;
-        self.cursor.pos.row = max(self.cursor.pos.row - unpaid, Line(0));
+        // The screen is the newest rows. A cursor whose text went above it
+        // stays on the top row.
+        if let Some(at) = cursor_at {
+            let row = (at + self.lines) as i64 - stream.len() as i64;
+            self.cursor.pos.row = Line(row.clamp(0, self.lines as i64 - 1) as i32);
+        }
 
         // Reflow can overflow the scrollback cap; the oldest lines
         // fall off the ring and must advance the absolute row base.
