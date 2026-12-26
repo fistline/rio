@@ -314,3 +314,26 @@ fn a_reset_takes_the_colors_back() {
     t.feed("\x1bc");
     assert_eq!(set(&t), [false; 3]);
 }
+
+/// Rows that scrolled out leave their cells where the storage gives places to
+/// new rows. A wider screen joins rows, and the places freed that way are
+/// used again: none may show what was there.
+#[test]
+fn a_new_row_after_a_wider_screen_is_blank() {
+    for more in (0..256).step_by(8) {
+        let mut t = term(120, 4, "");
+        t.vt.set_scrollback_limit(20);
+        t.feed(&"\r\n".repeat(40));
+        // The rows kept are now as many as there is room for.
+        t.size(80, 4);
+        // Every other line takes a row less on the wider screen.
+        for i in 0..40 + more {
+            t.feed(&format!("{}\r\n", "x".repeat([150, 83][i % 2])));
+        }
+        t.size(84, 4);
+        for i in 0..70 {
+            t.feed(&format!("{i}\r\n"));
+            assert_eq!(t.text(2), i.to_string(), "{more} lines more");
+        }
+    }
+}

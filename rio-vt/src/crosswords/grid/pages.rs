@@ -419,10 +419,18 @@ impl<T: Default> Pages<T> {
     }
 
     /// After the gaps are closed (see `Reflow`): the page being filled
-    /// goes on right after its rows.
+    /// goes on right after its rows. The slots it takes back this way are
+    /// cleared: a row that scrolled out may have left its cells in one
+    /// ([`Self::release_unscrubbed`]).
     pub(crate) fn settle(&mut self) {
-        if let Some((p, next)) = &mut self.cur {
-            *next = self.pages[*p as usize].live;
+        let Some((p, next)) = &mut self.cur else {
+            return;
+        };
+        let page = &mut self.pages[*p as usize];
+        let from = mem::replace(next, page.live);
+        if let PageState::Live(buf) = &mut page.state {
+            let taken = page.live as usize * self.stride..from as usize * self.stride;
+            buf.as_mut_slice()[taken].fill_with(T::default);
         }
     }
 
@@ -526,6 +534,20 @@ mod tests {
         pages.cells_mut(a).fill(9);
         pages.free(a);
         assert_eq!(pages.cells(a), &[0, 0]);
+    }
+
+    #[test]
+    fn a_slot_taken_back_by_the_page_being_filled_is_blank() {
+        let mut pages = Pages::<u64>::new(2, Pool::default());
+        let locs = [0; 3].map(|_| pages.alloc());
+        for loc in locs {
+            pages.cells_mut(loc).fill(9);
+        }
+        pages.release_unscrubbed(locs[2]);
+        pages.settle();
+        let again = pages.alloc();
+        assert_eq!(again, locs[2]);
+        assert_eq!(pages.cells(again), &[0, 0]);
     }
 
     #[test]
