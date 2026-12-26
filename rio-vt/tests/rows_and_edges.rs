@@ -163,8 +163,11 @@ fn a_wide_char_that_wraps_outside_the_margins_stays_on_the_row() {
 /// Set for the screen as it was before it got shorter.
 #[test]
 fn a_region_below_the_screen_is_none() {
-    let mut t = term(6, 3, "\x1b[4;9r1\r\n2\r\n3\r\n4");
-    assert_eq!(t.screen(), ["2", "3", "4"]);
+    for region in ["3;9", "4;9"] {
+        let t = term(6, 3, &format!("\x1b[{region}r1\r\n2\r\n3\r\n4"));
+        assert_eq!(t.screen(), ["2", "3", "4"], "{region}");
+    }
+    let mut t = term(6, 3, "2\r\n3\r\n4");
     t.feed("\x1b[2;9r\x1b[3;1Hx\r\ny");
     assert_eq!(t.screen(), ["2", "x", "y"]);
 }
@@ -223,10 +226,12 @@ fn moving_the_rest_of_a_line_away_ends_it() {
         assert_eq!(t.wraps(row), still, "{what}");
     }
     // The bottom row of a region whose next row stays outside.
-    let mut t = term(10, 4, "\x1b[2;1H0123456789wrapped");
-    t.feed("\x1b[1;2r\x1b[S");
-    assert_eq!(t.text(0), "0123456789");
-    assert!(!t.wraps(0));
+    for scroll in ["\x1b[S", "\x1b[2;1H\n", "\x1b[2;1H\x1bD", "\x1b[2;1H\x1bE"] {
+        let mut t = term(10, 4, "\x1b[2;1H0123456789wrapped");
+        t.feed(&format!("\x1b[1;2r{scroll}"));
+        assert_eq!(t.text(0), "0123456789");
+        assert!(!t.wraps(0), "{scroll:?}");
+    }
     // A character that wraps on the last row scrolls the screen, and its line goes on.
     let t = term(10, 2, "a\r\n0123456789wrapped");
     assert_eq!(t.screen(), ["0123456789", "wrapped"]);

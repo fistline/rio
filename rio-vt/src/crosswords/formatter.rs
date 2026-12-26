@@ -5152,15 +5152,16 @@ mod snapshot_tests {
     }
 
     #[test]
-    fn a_one_row_region_at_the_bottom() {
-        // DECSTBM wants two rows, but a region past the screen's end
-        // clamps to its last one.
-        let mut a = T::new(10, 4);
-        a.feed(b"1\r\n2\r\n3\r\n4\x1b[4;9r");
-        assert_eq!(a.term.scroll_region, Line(3)..Line(4));
-        let mut b = a.copy();
-        assert_eq!(b.term.scroll_region, a.term.scroll_region);
-        same(&mut a, &mut b, b"\x1b[4;1Hx\ny\nz");
+    fn a_region_that_ends_below_the_screen() {
+        // DECSTBM wants two rows: of 3;9 two are left, of 4;9 one.
+        for (set, region) in [("3;9", Line(2)..Line(4)), ("4;9", Line(0)..Line(4))] {
+            let mut a = T::new(10, 4);
+            a.feed(format!("1\r\n2\r\n3\r\n4\x1b[{set}r").as_bytes());
+            assert_eq!(a.term.scroll_region, region);
+            let mut b = a.copy();
+            assert_eq!(b.term.scroll_region, a.term.scroll_region);
+            same(&mut a, &mut b, b"\x1b[4;1Hx\ny\nz");
+        }
     }
 
     #[test]

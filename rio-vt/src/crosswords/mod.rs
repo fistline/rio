@@ -1625,7 +1625,7 @@ impl<U: EventListener> Crosswords<U> {
 
         let semantic = self.grid.semantic;
         if self.grid.cursor.pos.row + 1 >= self.scroll_region.end {
-            self.index();
+            self.next_row();
         } else {
             self.damage_cursor();
             self.grid.cursor.pos.row += 1;
@@ -1646,6 +1646,28 @@ impl<U: EventListener> Crosswords<U> {
                 );
             }
         }
+    }
+
+    /// A row down, for a line feed and for a wrap.
+    #[inline]
+    fn next_row(&mut self) {
+        // Moving down drops a pending wrap, as in xterm: a character
+        // written after it lands in the last column of the new row
+        // rather than wrapping to the row after.
+        self.grid.cursor.should_wrap = false;
+        let next = self.grid.cursor.pos.row + 1;
+        if next == self.scroll_region.end {
+            // At the bottom margin but outside the left and right ones,
+            // the cursor neither scrolls nor moves.
+            if self.cursor_in_horizontal_margins() {
+                self.scroll_up_relative(self.scroll_region.start, 1);
+            }
+        } else if next < self.grid.screen_lines() {
+            self.damage_cursor();
+            self.grid.cursor.pos.row += 1;
+            self.damage_cursor();
+        }
+        self.semantic_line_feed();
     }
 
     /// Whether a wrap goes on in another row. On the last row of the region
@@ -2135,8 +2157,8 @@ impl<U: EventListener> Crosswords<U> {
     }
 
     /// Before the region scrolls up by `lines` with blank rows coming in: its
-    /// last row does not wrap into one of them. Not for the scroll of a line
-    /// feed, where a character that wraps is about to be written there.
+    /// last row does not wrap into one of them. Not for the scroll of a wrap,
+    /// whose character is about to be written there.
     fn end_line_above_margin(&mut self, lines: usize) {
         if lines > 0 && !self.has_horizontal_margins() {
             self.end_line(self.scroll_region.end - 1i32);
@@ -6327,23 +6349,10 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
     #[inline]
     fn index(&mut self) {
-        // Moving down drops a pending wrap, as in xterm: a character
-        // written after it lands in the last column of the new row
-        // rather than wrapping to the row after.
-        self.grid.cursor.should_wrap = false;
-        let next = self.grid.cursor.pos.row + 1;
-        if next == self.scroll_region.end {
-            // At the bottom margin but outside the left and right ones,
-            // the cursor neither scrolls nor moves.
-            if self.cursor_in_horizontal_margins() {
-                self.scroll_up_relative(self.scroll_region.start, 1);
-            }
-        } else if next < self.grid.screen_lines() {
-            self.damage_cursor();
-            self.grid.cursor.pos.row += 1;
-            self.damage_cursor();
+        if self.grid.cursor.pos.row + 1 == self.scroll_region.end {
+            self.end_line_above_margin(1);
         }
-        self.semantic_line_feed();
+        self.next_row();
     }
 
     #[inline]
@@ -6689,12 +6698,14 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
     #[inline]
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
-        // Fallback to the last line as default.
-        let bottom = bottom.unwrap_or_else(|| self.grid.screen_lines());
+        // Fallback to the last line as default, which is also as far as it
+        // goes: of a region set for a taller screen one row or none can be
+        // left, and in that the last line overwrites itself. As in xterm
+        // it takes two.
+        let screen_lines = self.grid.screen_lines();
+        let bottom = bottom.map_or(screen_lines, |bottom| bottom.min(screen_lines));
 
-        // One that begins below the screen (set for a taller one) is none,
-        // too: an empty region would stop the screen from scrolling.
-        if top >= bottom || top > self.grid.screen_lines() {
+        if top >= bottom {
             warn!("Invalid scrolling region: ({};{})", top, bottom);
             return;
         }
@@ -6708,9 +6719,8 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
         debug!("Setting scrolling region: ({};{})", start, end);
 
-        let screen_lines = Line(self.grid.screen_lines() as i32);
-        self.scroll_region.start = std::cmp::min(start, screen_lines);
-        self.scroll_region.end = std::cmp::min(end, screen_lines);
+        self.scroll_region.start = start;
+        self.scroll_region.end = end;
         self.goto(Line(0), Column(0));
     }
 
