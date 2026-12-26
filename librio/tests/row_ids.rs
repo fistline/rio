@@ -54,7 +54,7 @@ fn a_prompt_mark_is_found_by_row_id() {
     surface.inject_output(b"out\r\n\x1b]133;A\x07$ ls\r\n");
     state.update();
     let marked: Vec<u64> = (0..state.lines())
-        .filter(|&line| state.rows()[line].semantic_prompt == SemanticPrompt::Prompt)
+        .filter(|&line| state.rows()[line].semantic_prompt() == SemanticPrompt::Prompt)
         .map(|line| state.row_id(line))
         .collect();
     assert_eq!(marked, vec![1]);

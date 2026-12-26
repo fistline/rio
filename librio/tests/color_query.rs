@@ -69,7 +69,7 @@ fn answered_from_the_palette_in_order() {
             "\x1b]11;rgb:1111/2222/3333\x07".to_string(),
             "\x1b]10;rgb:eeee/dddd/cccc\x1b\\".to_string(),
             "\x1b]4;1;rgb:cdcd/0000/0000\x07".to_string(),
-            "\x1b[?62;4;6;22;52c".to_string(),
+            "\x1b[?62;4;6;21;22;52c".to_string(),
         ]
     );
 }

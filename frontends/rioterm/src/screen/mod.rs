@@ -281,6 +281,7 @@ impl Screen<'_> {
             title: config.title.clone(),
             keyboard: config.keyboard.clone(),
             scrollback_history_limit: config.scrollback_history_limit,
+            scrollback_compression: config.scrollback_compression,
             grapheme_clustering: config.grapheme_clustering,
             colors: rio_backend::config::colors::term::List::from(&config.colors),
             cursor_shape: config.cursor.shape,
@@ -574,9 +575,16 @@ impl Screen<'_> {
         // them the new one.
         let colors = rio_backend::config::colors::term::List::from(&config.colors);
         self.context_manager.config.colors = colors;
+        self.context_manager.config.scrollback_compression =
+            config.scrollback_compression;
         for grid in self.context_manager.contexts_mut() {
             for item in grid.contexts_mut().values_mut() {
-                item.val.terminal.lock().set_default_colors(colors);
+                let mut terminal = item.val.terminal.lock();
+                terminal.set_default_colors(colors);
+                // On or off: the reader looks at the flag the next time it's
+                // quiet (turning it on is noticed after the next output or
+                // resize).
+                terminal.set_compress_when_quiet(config.scrollback_compression);
             }
         }
         if let Some(mut island) = old_island {
@@ -1125,6 +1133,9 @@ impl Screen<'_> {
                     }
                     Act::Copy => {
                         self.copy_selection(ClipboardType::Clipboard, clipboard);
+                    }
+                    Act::CopyLastCommandOutput => {
+                        self.copy_last_command_output(clipboard);
                     }
                     Act::SelectAll => {
                         self.select_all();
@@ -1949,6 +1960,19 @@ impl Screen<'_> {
         clipboard.set(ty, text);
     }
 
+    pub fn copy_last_command_output(&mut self, clipboard: &mut Clipboard) {
+        let terminal = self.context_manager.current_mut().terminal.lock();
+        let text = terminal
+            .last_command_output()
+            .and_then(|output| terminal.command_output_text(&output))
+            .filter(|s| !s.is_empty());
+        drop(terminal);
+
+        if let Some(text) = text {
+            clipboard.set(ClipboardType::Clipboard, text);
+        }
+    }
+
     #[inline]
     pub fn select_all(&mut self) {
         let current = self.context_manager.current_mut();
@@ -2447,9 +2471,9 @@ impl Screen<'_> {
             let main_fd = *self.ctx().current().main_fd;
             let shell_pid = &self.ctx().current().shell_pid;
             match teletypewriter::spawn_daemon(program, args, main_fd, *shell_pid) {
-                Ok(_) => tracing::debug!("Launched {} with args {:?}", program, args),
+                Ok(_) => log::debug!("Launched {} with args {:?}", program, args),
                 Err(_) => {
-                    tracing::warn!("Unable to launch {} with args {:?}", program, args)
+                    log::warn!("Unable to launch {} with args {:?}", program, args)
                 }
             }
         }
@@ -2457,9 +2481,9 @@ impl Screen<'_> {
         #[cfg(windows)]
         {
             match teletypewriter::spawn_daemon(program, args) {
-                Ok(_) => tracing::debug!("Launched {} with args {:?}", program, args),
+                Ok(_) => log::debug!("Launched {} with args {:?}", program, args),
                 Err(_) => {
-                    tracing::warn!("Unable to launch {} with args {:?}", program, args)
+                    log::warn!("Unable to launch {} with args {:?}", program, args)
                 }
             }
         }
@@ -4340,6 +4364,7 @@ impl Screen<'_> {
                     /// Per-row decision: walk `visible_rows` and
                     /// rebuild rows whose `dirty` bit is set.
                     Dirty,
+                    Scroll(rio_backend::event::ScrollDamage),
                 }
                 let rows_to_rebuild = if force_full {
                     RowsToRebuild::All
@@ -4348,6 +4373,16 @@ impl Screen<'_> {
                         rio_backend::event::TerminalDamage::Full => RowsToRebuild::All,
                         rio_backend::event::TerminalDamage::Partial => {
                             RowsToRebuild::Dirty
+                        }
+                        rio_backend::event::TerminalDamage::Scroll(_)
+                            if p.preedit_line.is_some()
+                                || p.focused_match.is_some()
+                                || (p.is_active && self.last_preedit_row.is_some()) =>
+                        {
+                            RowsToRebuild::All
+                        }
+                        rio_backend::event::TerminalDamage::Scroll(scroll) => {
+                            RowsToRebuild::Scroll(scroll)
                         }
                         rio_backend::event::TerminalDamage::CursorOnly
                         | rio_backend::event::TerminalDamage::Noop => RowsToRebuild::None,
@@ -4509,21 +4544,29 @@ impl Screen<'_> {
                         #[allow(clippy::needless_range_loop)]
                         for y in 0..p.visible_rows.len() {
                             rebuild_row(p, y, grid, rasterizer);
-                            p.visible_rows[y].dirty = false;
+                            p.visible_rows[y].set_dirty(false);
                         }
                     }
-                    RowsToRebuild::Dirty => {
+                    RowsToRebuild::Dirty | RowsToRebuild::Scroll(_) => {
+                        let rotated = match rows_to_rebuild {
+                            RowsToRebuild::Scroll(scroll) => grid.scroll_rows(
+                                scroll.start as u32,
+                                scroll.end as u32,
+                                scroll.delta,
+                            ),
+                            _ => true,
+                        };
                         // Walk the snapshot rows; rebuild + clear the
                         // per-row dirty bit. Set by `snapshot_visible`
                         // for rows it copied this frame; cleared here
                         // so next frame starts clean.
                         #[allow(clippy::needless_range_loop)]
                         for y in 0..p.visible_rows.len() {
-                            if !p.visible_rows[y].dirty {
+                            if !p.visible_rows[y].dirty() && rotated {
                                 continue;
                             }
                             rebuild_row(p, y, grid, rasterizer);
-                            p.visible_rows[y].dirty = false;
+                            p.visible_rows[y].set_dirty(false);
                         }
                     }
                 }
@@ -4544,7 +4587,7 @@ impl Screen<'_> {
                     {
                         if row < p.visible_rows.len() {
                             rebuild_row(p, row, grid, rasterizer);
-                            p.visible_rows[row].dirty = false;
+                            p.visible_rows[row].set_dirty(false);
                         }
                     }
                     self.last_preedit_row = current;
@@ -4825,7 +4868,7 @@ impl Screen<'_> {
 
         // Validate dimensions before calculation
         if cell_width <= 0.0 || cell_height <= 0.0 {
-            tracing::warn!(
+            log::warn!(
                 "Invalid cell dimensions for IME cursor positioning: {}x{}",
                 cell_width,
                 cell_height
@@ -4845,7 +4888,7 @@ impl Screen<'_> {
 
         // Validate final coordinates
         if pixel_x.is_nan() || pixel_y.is_nan() || pixel_x < 0.0 || pixel_y < 0.0 {
-            tracing::warn!("Invalid IME cursor coordinates: ({}, {})", pixel_x, pixel_y);
+            log::warn!("Invalid IME cursor coordinates: ({}, {})", pixel_x, pixel_y);
             return;
         }
 
@@ -5047,7 +5090,10 @@ impl Screen<'_> {
                 }
                 let any = !dirty_lines.is_empty();
                 for line in dirty_lines {
-                    terminal.grid[rio_backend::crosswords::pos::Line(line)].dirty = true;
+                    terminal
+                        .grid
+                        .header_mut(rio_backend::crosswords::pos::Line(line))
+                        .set_dirty(true);
                 }
                 drop(terminal);
 
@@ -5144,7 +5190,7 @@ fn shell_execute_open(target: &str) {
     // that appears to do nothing at all.
     let code = result as isize;
     if code <= 32 {
-        tracing::warn!("ShellExecuteW could not open {target}: code {code}");
+        log::warn!("ShellExecuteW could not open {target}: code {code}");
     }
 }
 

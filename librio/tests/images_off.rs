@@ -50,14 +50,14 @@ fn images_are_kept_by_default() {
     let (inline, kitty, replies) = run(true);
     // Every placement (the sixel and the kitty image), the kitty one.
     assert_eq!((inline, kitty), (2, 1), "{replies:?}");
-    assert!(replies.contains("\x1b[?62;4;6;22;52c"), "{replies:?}");
+    assert!(replies.contains("\x1b[?62;4;6;21;22;52c"), "{replies:?}");
 }
 
 #[test]
 fn images_off_keeps_no_pixels_and_advertises_none() {
     let (inline, kitty, replies) = run(false);
     assert_eq!((inline, kitty), (0, 0));
-    assert!(replies.contains("\x1b[?62;6;22;52c"), "{replies:?}");
+    assert!(replies.contains("\x1b[?62;6;21;22;52c"), "{replies:?}");
     assert!(
         !replies.contains("_G"),
         "kitty commands go unanswered: {replies:?}"
