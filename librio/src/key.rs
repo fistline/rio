@@ -322,6 +322,10 @@ fn tilde_number(key: Key) -> Option<u8> {
         Key::F(10) => 21,
         Key::F(11) => 23,
         Key::F(12) => 24,
+        // The VT220's, which terminfo and xterm keep.
+        Key::F(n @ 13..=14) => 12 + n,
+        Key::F(n @ 15..=16) => 13 + n,
+        Key::F(n @ 17..=20) => 14 + n,
         _ => return None,
     };
     Some(number)
@@ -346,7 +350,8 @@ fn kitty_codepoint(key: Key) -> u32 {
         Key::PageDown => 57422,
         Key::Home => 57423,
         Key::End => 57424,
-        Key::F(n) => 57363 + n as u32 - 1,
+        // From F13 on: the others have no codepoint of their own.
+        Key::F(n) => 57363 + n as u32,
         Key::Keypad(key) => key.kitty_code(),
         Key::CapsLock => 57358,
         Key::ShiftLeft => 57441,
@@ -389,7 +394,14 @@ fn encode_kitty(
     ctx: &EncodeContext,
 ) -> Vec<u8> {
     let mut out = String::from("\x1b[");
-    if let Some(number) = tilde_number(key) {
+    let number = match key {
+        // `CSI R` is the answer to where the cursor is.
+        Key::F(3) => Some(13),
+        // Past F12 kitty has codes of its own.
+        Key::F(13..) => None,
+        _ => tilde_number(key),
+    };
+    if let Some(number) = number {
         let _ = write!(out, "{number}");
         push_mods_and_event(&mut out, mods, action, ctx.kitty);
         out.push('~');
@@ -767,8 +779,11 @@ pub fn encode(event: &KeyEvent, ctx: &EncodeContext) -> Option<Vec<u8>> {
     let kitty_active = !ctx.kitty.is_empty();
     if kitty_active {
         let all = ctx.kitty.contains(KittyFlags::REPORT_ALL_AS_ESC);
-        let disambiguate = ctx.kitty.contains(KittyFlags::DISAMBIGUATE)
-            && needs_disambiguation(key, mods);
+        // Keys whose legacy form the protocol replaced at every level.
+        let renamed = matches!(key, Key::F(3 | 13..));
+        let disambiguate = renamed
+            || ctx.kitty.contains(KittyFlags::DISAMBIGUATE)
+                && needs_disambiguation(key, mods);
 
         // Below report-all, Enter, Tab and Backspace keep their legacy bytes
         // so a shell stays usable after a program that set the mode crashes,
@@ -1806,6 +1821,29 @@ mod tests {
     fn held_keypad_digit_repeats_as_text() {
         let repeat = repeated(keypad('7'));
         assert_eq!(encode(&repeat, &event_types()), Some(b"7".to_vec()));
+    }
+
+    #[test]
+    fn function_keys_past_f12_and_f3() {
+        let key = |n| KeyEvent {
+            key: Some(Key::F(n)),
+            ..KeyEvent::default()
+        };
+        let legacy = EncodeContext::default();
+        let numbers = [25, 26, 28, 29, 31, 32, 33, 34];
+        for (n, number) in (13..=20).zip(numbers) {
+            let bytes = format!("\x1b[{number}~").into_bytes();
+            assert_eq!(encode(&key(n), &legacy), Some(bytes), "F{n}");
+        }
+        let kitty = kitty(KittyFlags::DISAMBIGUATE);
+        assert_eq!(encode(&key(13), &kitty), Some(b"\x1b[57376u".to_vec()));
+        assert_eq!(encode(&key(20), &kitty), Some(b"\x1b[57383u".to_vec()));
+        // Shift+F3 as `CSI 1;2R` would be a cursor position report.
+        let mut f3 = key(3);
+        assert_eq!(encode(&f3, &legacy), Some(b"\x1bOR".to_vec()));
+        assert_eq!(encode(&f3, &kitty), Some(b"\x1b[13~".to_vec()));
+        f3.mods = Modifiers::SHIFT;
+        assert_eq!(encode(&f3, &kitty), Some(b"\x1b[13;2~".to_vec()));
     }
 
     #[test]
