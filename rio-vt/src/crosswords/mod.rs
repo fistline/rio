@@ -6262,8 +6262,8 @@ impl<U: EventListener> Handler for Crosswords<U> {
                     .take()
                     .filter(|s| !s.intersects_range(..Line(0)));
             }
-            // We have no history to clear.
-            ClearMode::Saved => (),
+            // Nothing here, but a host may keep what left it: it is counted.
+            ClearMode::Saved => self.grid.clear_history(),
         }
 
         // Mark affected lines as damaged based on clear mode

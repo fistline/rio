@@ -100,6 +100,9 @@ pub struct Grid<T> {
     /// glued to their content even after the ring saturates.
     total_lines_scrolled: u64,
 
+    /// How often the history was cleared ([`Self::clear_history`]).
+    history_clears: u64,
+
     /// Per-grid intern table for cell styles. Cells store only a `StyleId`;
     /// the actual fg/bg/underline_color/sgr-flags live here and are looked up
     /// at render/SGR-mutation time. The renderer snapshots a clone under the
@@ -360,6 +363,7 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
             total_lines_scrolled: 0,
+            history_clears: 0,
             track_reflow_remap: false,
             reflow_remap: None,
             semantic: Default::default(),
@@ -677,7 +681,15 @@ impl<T: Default> Grid<T> {
         self.total_lines_scrolled = rows;
     }
 
+    /// Counts the clears of the history, which a host that keeps the rows
+    /// that left it has to follow: rows that are gone tell a clear from an
+    /// eviction, but an empty history tells nothing.
+    pub fn history_clears(&self) -> u64 {
+        self.history_clears
+    }
+
     pub fn clear_history(&mut self) {
+        self.history_clears += 1;
         // Explicitly purge all lines from history.
         self.total_lines_scrolled += self.history_size() as u64;
         self.raw.shrink_lines(self.history_size());

@@ -106,4 +106,11 @@ fn the_primary_rows_are_read_under_the_alternate_screen() {
     assert_eq!(s.primary_scrollback(), 0..3);
     let narrow = ["r0", "r1", "r2", "r3", "r4 lon", "g line"];
     assert_eq!(read(&mut rows), narrow);
+
+    let clears = s.primary_scrollback_clears();
+    s.inject_output(b"\x1b[3J");
+    assert_eq!(s.primary_scrollback_clears(), clears, "not this one's");
+    // Counted also when there is nothing left to clear.
+    s.inject_output(b"\x1b[?1049l\x1b[3J\x1b[3J");
+    assert_eq!(s.primary_scrollback_clears(), clears + 2);
 }

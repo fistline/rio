@@ -1673,6 +1673,12 @@ impl Surface {
         oldest..oldest + grid.history_size() as u64
     }
 
+    /// How often the primary screen's scrollback was cleared (`CSI 3 J`, a
+    /// full reset), whichever screen is up.
+    pub fn primary_scrollback_clears(&self) -> u64 {
+        self.terminal.lock().primary_grid().history_clears()
+    }
+
     /// Serialize scrollback + screen to a byte stream that reconstructs
     /// content, SGR styling, and OSC 8 hyperlinks when replayed into a
     /// same-width terminal (`inject_output`). The style state machine is
