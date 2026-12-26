@@ -700,6 +700,9 @@ where
     /// so terminals that never use the protocol never wake the embedder
     /// for it.
     program_status_seen: bool,
+    /// OSC 9;4 said that something is under way, and has not taken it
+    /// back.
+    progress_shown: bool,
     /// Whether the frontend answers Glyph Protocol grapheme queries
     /// (`q;grapheme=`). Only a host that shapes the cluster the way
     /// it draws it can answer, so this is off until one opts in, and
@@ -811,6 +814,7 @@ impl<U: EventListener> Crosswords<U> {
             program_status_enabled: false,
             focused: false,
             program_status_seen: false,
+            progress_shown: false,
             glyph_grapheme_query: false,
             glyph_formats: crate::ansi::glyph_protocol::GlyphFormat::ALL,
             images_enabled: true,
@@ -5244,6 +5248,12 @@ impl<U: EventListener> Handler for Crosswords<U> {
                 self.window_id,
             );
         }
+        if self.progress_shown {
+            self.set_progress_report(crate::event::ProgressReport {
+                state: crate::event::ProgressState::Remove,
+                progress: None,
+            });
+        }
         self.mark_fully_damaged();
     }
 
@@ -5343,6 +5353,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
     }
 
     fn set_progress_report(&mut self, report: crate::event::ProgressReport) {
+        self.progress_shown = report.state != crate::event::ProgressState::Remove;
         self.event_proxy
             .send_event(RioEvent::ProgressReport(report), self.window_id);
     }
@@ -8657,6 +8668,26 @@ mod tests {
             seen[5],
             RioEvent::ProgramStatus(ProgramStatusEvent::Reset)
         ));
+    }
+
+    /// Only a bar that is shown is taken down.
+    #[test]
+    fn a_full_reset_takes_the_progress_back() {
+        let shown = |bytes: &[u8]| {
+            let (mut cw, events) = make_crosswords_with_events(0);
+            crate::performer::handler::Processor::default().advance(&mut cw, bytes);
+            let events = events.borrow();
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    RioEvent::ProgressReport(r) => Some(r.state),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        use crate::event::ProgressState::{Indeterminate, Remove, Set};
+        assert_eq!(shown(b"\x1b]9;4;3\x07\x1bc\x1bc"), [Indeterminate, Remove]);
+        assert_eq!(shown(b"\x1b]9;4;1;9\x07\x1b]9;4;0\x07\x1bc"), [Set, Remove]);
     }
 
     #[test]
