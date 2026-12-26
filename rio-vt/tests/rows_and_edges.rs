@@ -290,3 +290,27 @@ fn programs_hear_of_the_color_scheme() {
     t.vt.set_default_colors(theme(0.9));
     assert_eq!(said(), [""; 0]);
 }
+
+/// A reset takes a program's colors back, and a cursor color is something to
+/// draw like the others.
+#[test]
+fn a_reset_takes_the_colors_back() {
+    use rio_vt::config::colors::NamedColor;
+    let mut t = term(10, 2, "");
+    t.vt.reset_damage();
+    t.feed("\x1b]12;#ff0000\x07");
+    assert!(t.vt.peek_damage_event().is_some());
+    t.feed("\x1b]4;1;#00ff00\x07\x1b]11;#0000ff\x07");
+    let set = |t: &Term| {
+        let colors = t.vt.colors();
+        [
+            1,
+            NamedColor::Background as usize,
+            NamedColor::Cursor as usize,
+        ]
+        .map(|i| colors[i].is_some())
+    };
+    assert_eq!(set(&t), [true; 3]);
+    t.feed("\x1bc");
+    assert_eq!(set(&t), [false; 3]);
+}

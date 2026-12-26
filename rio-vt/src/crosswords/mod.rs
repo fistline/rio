@@ -1861,6 +1861,15 @@ impl<U: EventListener> Crosswords<U> {
         self.damage_cursor_line();
     }
 
+    /// A color changed: everything can show it, or only the cursor does.
+    fn damage_color(&mut self, index: usize) {
+        if index == NamedColor::Cursor as usize {
+            self.damage_cursor_appearance();
+        } else {
+            self.mark_fully_damaged();
+        }
+    }
+
     /// Show the cursor as `shape`, blinking or not, damaging it only if
     /// that is a change.
     fn show_cursor_style(&mut self, shape: CursorShape, blinking: bool) {
@@ -5187,6 +5196,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
         self.tabs = TabStops::new(self.grid.columns());
         self.title_stack = Vec::new();
         self.modify_other_keys = 0;
+        self.colors = TermColors::default();
         self.keyboard_mode_stack = [0; KEYBOARD_MODE_STACK_MAX_DEPTH];
         self.inactive_keyboard_mode_stack = [0; KEYBOARD_MODE_STACK_MAX_DEPTH];
         self.keyboard_mode_idx = 0;
@@ -6357,11 +6367,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
     /// Set the indexed color value.
     #[inline]
     fn set_color(&mut self, index: usize, color: ColorRgb) {
-        // Damage terminal if the color changed and it's not the cursor.
         let color_arr = color.to_arr();
-
-        if index != NamedColor::Cursor as usize && self.colors[index] != Some(color_arr) {
-            self.mark_fully_damaged();
+        if self.colors[index] != Some(color_arr) {
+            self.damage_color(index);
         }
 
         self.colors[index] = Some(color_arr);
@@ -6373,9 +6381,8 @@ impl<U: EventListener> Handler for Crosswords<U> {
 
     #[inline]
     fn reset_color(&mut self, index: usize) {
-        // Damage terminal if the color changed and it's not the cursor.
-        if index != NamedColor::Cursor as usize && self.colors[index].is_some() {
-            self.mark_fully_damaged();
+        if self.colors[index].is_some() {
+            self.damage_color(index);
         }
 
         self.colors[index] = None;
