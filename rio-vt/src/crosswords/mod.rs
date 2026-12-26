@@ -1971,6 +1971,15 @@ impl<U: EventListener> Crosswords<U> {
             self.scroll_rect(region, lines, false);
             return;
         }
+        // The rows on both sides of the blank ones, and the one whose next
+        // row leaves the region.
+        if lines > 0 {
+            self.end_line(region.start - 1i32);
+            let last = region.end - 1i32 - lines as i32;
+            if last >= region.start {
+                self.end_line(last);
+            }
+        }
 
         // Scroll selection.
         self.selection = self
@@ -2014,6 +2023,11 @@ impl<U: EventListener> Crosswords<U> {
         if self.has_horizontal_margins() {
             self.scroll_rect(region, lines, true);
             return;
+        }
+        // From the top of the screen the rows go into history, still after
+        // one another.
+        if lines > 0 && region.start > 0 {
+            self.end_line(region.start - 1i32);
         }
 
         // Scroll selection.
@@ -2063,6 +2077,28 @@ impl<U: EventListener> Crosswords<U> {
             self.shift_atlas_placements_in_region(&region, -(lines as i64));
         }
         self.expire_atlas_placements();
+    }
+
+    /// The row after `line` is another one from now on: `line` does not wrap
+    /// into it.
+    fn end_line(&mut self, line: Line) {
+        if line >= self.grid.topmost_line()
+            && self.grid.row(line).last().is_some_and(|c| c.wrapline())
+        {
+            self.reset_row_wrap(line);
+            if line >= 0 {
+                self.damage.damage_line(line.0 as usize);
+            }
+        }
+    }
+
+    /// Before the region scrolls up by `lines` with blank rows coming in: its
+    /// last row does not wrap into one of them. Not for the scroll of a line
+    /// feed, where a character that wraps is about to be written there.
+    fn end_line_above_margin(&mut self, lines: usize) {
+        if lines > 0 && !self.has_horizontal_margins() {
+            self.end_line(self.scroll_region.end - 1i32);
+        }
     }
 
     /// Scroll the rectangle of `region`'s rows between the left and
@@ -4910,6 +4946,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
     #[inline]
     fn scroll_up(&mut self, lines: usize) {
         let origin = self.scroll_region.start;
+        self.end_line_above_margin(lines);
         self.scroll_up_relative(origin, lines);
     }
 
@@ -4922,6 +4959,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
             && self.scroll_region.contains(&origin)
             && self.cursor_in_horizontal_margins()
         {
+            self.end_line_above_margin(lines);
             self.scroll_up_relative(origin, lines);
             self.cursor_to_left_margin();
         }
@@ -11142,7 +11180,10 @@ mod tests {
             kind: SemanticPrompt::Prompt,
             fresh_line: false,
         });
-        assert!(cw.grid.header(Line(0)).dirty(), "row copied again by snapshots");
+        assert!(
+            cw.grid.header(Line(0)).dirty(),
+            "row copied again by snapshots"
+        );
         assert!(cw.peek_damage_event().is_some(), "renderer woken");
         // The same mark again is no change.
         cw.grid.raw.set_dirty(Line(0), false);
