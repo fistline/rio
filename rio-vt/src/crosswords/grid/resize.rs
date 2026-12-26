@@ -6,7 +6,7 @@ use crate::crosswords::grid::marks::Marks;
 use crate::crosswords::grid::row::{RowFlags, SemanticPrompt};
 use crate::crosswords::grid::view::RowRef;
 use crate::crosswords::grid::{Dimensions, Grid, GridSquare, ReflowRemap};
-use crate::crosswords::pos::{Boundary, Column, Line};
+use crate::crosswords::pos::{Boundary, Column, Line, Pos};
 use crate::crosswords::square::{Square, Wide};
 use crate::crosswords::Row;
 use std::cmp::{max, min, Ordering};
@@ -17,16 +17,22 @@ impl Grid<Square> {
     pub fn resize(&mut self, reflow: bool, lines: usize, columns: usize) {
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
+        let blank = mem::take(&mut self.blank);
 
         // Only the column passes below produce a row remap; a stale
         // one from an earlier resize must not leak through.
         self.reflow_remap = None;
 
-        match self.lines.cmp(&lines) {
+        // The saved cursor stays with its text, also where that is above the
+        // screen for a moment.
+        let saved = reflow.then(|| self.line_offset(self.saved_cursor.pos));
+
+        let down = match self.lines.cmp(&lines) {
             Ordering::Less => self.grow_lines(lines),
             Ordering::Greater => self.shrink_lines(lines),
-            Ordering::Equal => (),
-        }
+            Ordering::Equal => 0,
+        };
+        let saved = saved.map(|(first, offset)| (self.abs_row(first + down), offset));
 
         // A column resize rewrites every row: compressed ones are made
         // plain first (compressing again is up to the embedder).
@@ -34,14 +40,80 @@ impl Grid<Square> {
             self.raw.decompress_all();
         }
 
+        let kept_remap = self.track_reflow_remap;
         match self.columns.cmp(&columns) {
-            Ordering::Less => self.grow_columns(reflow, columns),
-            Ordering::Greater => self.shrink_columns(reflow, columns),
+            Ordering::Less => self.grow_columns(reflow, columns, saved.is_some()),
+            Ordering::Greater => self.shrink_columns(reflow, columns, saved.is_some()),
             Ordering::Equal => (),
         }
+        if let Some((first, offset)) = saved {
+            self.place_saved_cursor(first, offset);
+        }
+        if !kept_remap {
+            self.reflow_remap = None;
+        }
 
-        // Restore template cell.
+        // Restore the template cells.
         self.cursor.template = template;
+        self.blank = blank;
+    }
+
+    fn wraps(&self, line: Line) -> bool {
+        let row = self.row(line);
+        row.cells().last().is_some_and(|cell| cell.wrapline())
+    }
+
+    /// The cells of a row its line goes on with: a wide char that did not
+    /// fit left the last one empty.
+    fn line_cells(&self, line: Line) -> usize {
+        let last = self.row(line).cells().last().map(|cell| cell.wide());
+        self.columns - usize::from(last == Some(Wide::LeadingSpacer))
+    }
+
+    /// `line` counted from the oldest row there ever was.
+    fn abs_row(&self, line: Line) -> i64 {
+        self.lines_evicted() as i64 + self.history_size() as i64 + i64::from(line.0)
+    }
+
+    /// The first row of the logical line `pos` is on, and how many cells of
+    /// it are before `pos`.
+    fn line_offset(&self, pos: Pos) -> (Line, usize) {
+        let (mut line, mut offset) = (pos.row, pos.col.0);
+        while line > self.topmost_line() && self.wraps(line - 1i32) {
+            line -= 1;
+            offset += self.line_cells(line);
+        }
+        (line, offset)
+    }
+
+    /// Put the saved cursor `offset` cells into the line that began on row
+    /// `first` before the reflow.
+    fn place_saved_cursor(&mut self, first: i64, mut offset: usize) {
+        // Without a remap no row moved.
+        let first = match self.reflow_remap.as_ref() {
+            Some(remap) => remap.remap_abs(first),
+            None => Some(first),
+        };
+        let screen = self.abs_row(Line(0));
+        let last = Column(self.columns - 1);
+        let Some(line) = first
+            .map(|row| row - screen)
+            .filter(|row| *row >= i64::from(self.topmost_line().0))
+        else {
+            return;
+        };
+        let mut line = Line(line as i32);
+        while line < self.bottommost_line() && self.wraps(line) {
+            let cells = self.line_cells(line);
+            if offset < cells {
+                break;
+            }
+            offset -= cells;
+            line += 1;
+        }
+        self.saved_cursor.pos.row = min(max(line, Line(0)), self.bottommost_line());
+        self.saved_cursor.pos.col = min(Column(offset), last);
+        self.saved_cursor.should_wrap &= offset == last.0;
     }
 
     /// Add lines to the visible area.
@@ -49,7 +121,9 @@ impl Grid<Square> {
     /// Rio keeps the cursor at the bottom of the terminal as long as there
     /// is scrollback available. Once scrollback is exhausted, new lines are
     /// simply added to the bottom of the screen.
-    fn grow_lines(&mut self, target: usize) {
+    ///
+    /// Returns how many rows down the text went.
+    fn grow_lines(&mut self, target: usize) -> i32 {
         let lines_added = target - self.lines;
 
         // Need to resize before updating buffer.
@@ -76,6 +150,7 @@ impl Grid<Square> {
         self.display_offset = self.display_offset.saturating_sub(from_history);
         self.decrease_scroll_limit(lines_added);
         self.display_offset = min(self.display_offset, self.history_size());
+        from_history as i32
     }
 
     /// Remove lines from the visible area.
@@ -85,7 +160,9 @@ impl Grid<Square> {
     /// of the terminal window.
     ///
     /// Rio takes the same approach.
-    fn shrink_lines(&mut self, target: usize) {
+    ///
+    /// Returns how many rows down the text went.
+    fn shrink_lines(&mut self, target: usize) -> i32 {
         // Scroll up to keep content inside the window.
         let required_scrolling =
             (self.cursor.pos.row.0 as usize + 1).saturating_sub(target);
@@ -96,9 +173,11 @@ impl Grid<Square> {
             self.cursor.pos.row = min(self.cursor.pos.row, Line(target as i32 - 1));
         }
 
-        // Clamp saved cursor, since only primary cursor is scrolled into viewport.
-        self.saved_cursor.pos.row =
-            min(self.saved_cursor.pos.row, Line(target as i32 - 1));
+        // The saved cursor goes up with its text, within the new viewport.
+        self.saved_cursor.pos.row = min(
+            max(self.saved_cursor.pos.row - required_scrolling, Line(0)),
+            Line(target as i32 - 1),
+        );
 
         self.raw.rotate((self.lines - target) as isize);
         self.raw.shrink_visible_lines(target);
@@ -106,10 +185,11 @@ impl Grid<Square> {
         // Rows moved into history above; same defensive clamp as
         // `grow_lines` and the column reflows.
         self.display_offset = min(self.display_offset, self.history_size());
+        -(required_scrolling as i32)
     }
 
     /// Grow number of columns in each row, reflowing if necessary.
-    fn grow_columns(&mut self, reflow: bool, columns: usize) {
+    fn grow_columns(&mut self, reflow: bool, columns: usize, remap: bool) {
         // Check if a row needs to be wrapped.
         let should_reflow = |row: RowRef<'_, Square>| -> bool {
             let len = Column(row.len());
@@ -159,7 +239,7 @@ impl Grid<Square> {
         // Exact row tracking for image placements: rows are walked
         // oldest-first, and a row's absolute index is `base_abs +
         // oldest-first position` on both sides of the reflow.
-        let mut remap = self.track_reflow_remap.then(|| ReflowRemap {
+        let mut remap = (self.track_reflow_remap || remap).then(|| ReflowRemap {
             base_abs: self.lines_evicted(),
             new_pos: vec![-1; old_len],
         });
@@ -405,7 +485,7 @@ impl Grid<Square> {
     }
 
     /// Shrink number of columns in each row, reflowing if necessary.
-    fn shrink_columns(&mut self, reflow: bool, columns: usize) {
+    fn shrink_columns(&mut self, reflow: bool, columns: usize, remap: bool) {
         // Fast path: if no row has occupied content beyond `columns` there is
         // nothing to wrap down, so shrinking is a per-row truncation of
         // trailing blank cells. Wrapped rows are full width, so `occ <=
@@ -496,7 +576,7 @@ impl Grid<Square> {
         // See `grow_columns`; `base_abs + position` also survives the
         // cap truncation below because dropping the N oldest rows
         // advances the eviction base by the same N.
-        let mut remap = self.track_reflow_remap.then(|| ReflowRemap {
+        let mut remap = (self.track_reflow_remap || remap).then(|| ReflowRemap {
             base_abs: self.lines_evicted(),
             new_pos: vec![-1; old_len],
         });

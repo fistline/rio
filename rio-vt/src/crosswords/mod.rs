@@ -12903,7 +12903,7 @@ mod tests {
             cw.grid.cursor.should_wrap,
             "still pending a wrap after the j"
         );
-        assert_eq!(cw.grid.saved_cursor.pos, Pos::new(Line(0), Column(4)));
+        assert_eq!(cw.grid.saved_cursor.pos, Pos::new(Line(1), Column(4)));
 
         cw.resize(CrosswordsSize::new(10, 4));
         assert_eq!(cw.history_size(), 0);
