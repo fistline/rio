@@ -279,6 +279,12 @@ fn ctrl_byte(c: char) -> Option<u8> {
     Some(byte)
 }
 
+/// [`ctrl_byte`] of the key, or of the `_` it typed: ctrl+shift+`-` is
+/// ctrl+_, undo in every readline and in Emacs, and `-` has no control byte.
+fn typed_ctrl_byte(c: char, text: Option<&str>) -> Option<u8> {
+    ctrl_byte(c).or_else(|| (text == Some("_")).then_some(0x1f))
+}
+
 /// When a key's unmodified form uses SS3 rather than CSI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ss3 {
@@ -565,6 +571,7 @@ fn modify_other_keys_reports(
     level: u8,
     c: char,
     codepoint: u32,
+    text: Option<&str>,
     mods: Modifiers,
 ) -> bool {
     if mods.is_empty() {
@@ -575,7 +582,7 @@ fn modify_other_keys_reports(
         let beyond_shift = !mods.difference(Modifiers::SHIFT).is_empty();
         return control_range || beyond_shift || codepoint == u32::from(' ');
     }
-    mods.contains(Modifiers::CTRL) && ctrl_byte(c).is_none()
+    mods.contains(Modifiers::CTRL) && typed_ctrl_byte(c, text).is_none()
 }
 
 /// Enter, Tab and Backspace under `modifyOtherKeys`, from ghostty's (and
@@ -661,7 +668,7 @@ fn encode_legacy(
                 // ctrl+key that has no control byte sends nothing legacy can
                 // express; `modifyOtherKeys` or kitty mode is how a program
                 // asks to see it.
-                vec![ctrl_byte(c)?]
+                vec![typed_ctrl_byte(c, text)?]
             } else if let Some(text) = text.filter(|t| !t.is_empty()) {
                 // Prefer what the platform produced: it already accounts for
                 // shift, the layout, and any dead key.
@@ -848,7 +855,7 @@ pub fn encode(event: &KeyEvent, ctx: &EncodeContext) -> Option<Vec<u8>> {
                 mods.difference(Modifiers::ALT)
             };
             if !chord_mods.contains(Modifiers::SUPER)
-                && modify_other_keys_reports(level, c, codepoint, chord_mods)
+                && modify_other_keys_reports(level, c, codepoint, text, chord_mods)
             {
                 return Some(encode_modify_other_keys(codepoint, chord_mods));
             }
@@ -1163,6 +1170,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(encode(&plain, &ctx), Some(b"a".to_vec()));
+    }
+
+    #[test]
+    fn ctrl_underscore_is_typed_with_shift() {
+        let mut event = typed('-', Modifiers::CTRL | Modifiers::SHIFT, "_");
+        let level = |level| EncodeContext {
+            modify_other_keys: Some(level),
+            ..legacy()
+        };
+        for ctx in [legacy(), level(1)] {
+            assert_eq!(encode(&event, &ctx), Some(vec![0x1f]));
+        }
+        let reported = Some(b"\x1b[27;6;95~".to_vec());
+        assert_eq!(encode(&event, &level(2)), reported);
+        let ctx = kitty(KittyFlags::DISAMBIGUATE);
+        assert_eq!(encode(&event, &ctx), Some(b"\x1b[45;6u".to_vec()));
+        event.text = Some("-".into());
+        event.mods = Modifiers::CTRL;
+        assert_eq!(encode(&event, &legacy()), None);
     }
 
     #[test]
