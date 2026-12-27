@@ -19,7 +19,7 @@ use super::row::RowHeader;
 use super::view::{MarksMut, RowCells, RowMut, RowRef};
 use super::{GridSquare, Row};
 use crate::crosswords::square::Square;
-use crate::crosswords::style::{StyleId, DEFAULT_STYLE_ID};
+use crate::crosswords::style::DEFAULT_STYLE_ID;
 use crate::crosswords::Column;
 use crate::crosswords::Line;
 
@@ -1892,6 +1892,53 @@ impl<T: Clone + Default> Storage<T> {
     }
 }
 
+/// The ids cells carry of one of the grid's tables.
+pub(crate) trait CellIds {
+    fn of(cell: Square) -> Option<u16>;
+    fn set(cell: &mut Square, id: u16);
+    /// Whether a cell of the row may carry one.
+    fn row_has(row: RowHeader) -> bool;
+    fn of_block(block: &compress::Block<Square>) -> &[u16];
+}
+
+/// The style table's, but for the default style.
+pub(crate) struct StyleIds;
+
+impl CellIds for StyleIds {
+    fn of(cell: Square) -> Option<u16> {
+        cell.style_id_checked().filter(|&id| id != DEFAULT_STYLE_ID)
+    }
+    fn set(cell: &mut Square, id: u16) {
+        cell.set_style_id(id);
+    }
+    fn row_has(row: RowHeader) -> bool {
+        row.has_styles()
+    }
+    fn of_block(block: &compress::Block<Square>) -> &[u16] {
+        &block.styles
+    }
+}
+
+/// The table's of links and glyph registrations.
+pub(crate) struct ExtrasIds;
+
+impl CellIds for ExtrasIds {
+    fn of(cell: Square) -> Option<u16> {
+        cell.extras_id_checked()
+    }
+    /// `id`: extras without a link.
+    fn set(cell: &mut Square, id: u16) {
+        cell.set_extras_id((id != 0).then_some(id));
+        cell.remove_cell_flag(crate::crosswords::square::CellFlags::HYPERLINK);
+    }
+    fn row_has(row: RowHeader) -> bool {
+        row.has_extras()
+    }
+    fn of_block(block: &compress::Block<Square>) -> &[u16] {
+        &block.extras
+    }
+}
+
 impl Storage<Square> {
     /// The raw index of the row `positive` rows up from the bottom line,
     /// past the lines in use too (the ring's spare rows, which keep rows
@@ -1901,11 +1948,11 @@ impl Storage<Square> {
         (self.zero + positive) % self.headers.len()
     }
 
-    /// Mark the style ids the rows use in `live`, the rows on screen first,
+    /// Mark the ids the rows use in `live`, the rows on screen first,
     /// then the ones in the viewport (`offset` up), then the others from
     /// the newest to the oldest, as long as at most `keep` are marked. A
     /// compressed page is taken whole, its block knows its ids.
-    pub(crate) fn mark_newest_styles(
+    pub(crate) fn mark_newest<I: CellIds>(
         &self,
         screen_lines: usize,
         offset: usize,
@@ -1925,7 +1972,7 @@ impl Storage<Square> {
         {
             let header = self.headers[self.ring_index(b)];
             let loc = header.loc();
-            if loc == NO_LOC || !header.has_styles() {
+            if loc == NO_LOC || !I::row_has(header) {
                 continue;
             }
             ids.clear();
@@ -1935,15 +1982,17 @@ impl Storage<Square> {
                     if std::mem::replace(&mut seen[page], true) {
                         continue;
                     }
-                    ids.extend(block.styles.iter().filter(|&&id| !is_live(live, id)));
+                    ids.extend(
+                        I::of_block(block).iter().filter(|&&id| !is_live(live, id)),
+                    );
                 }
                 _ => {
                     ids.extend(
                         self.pages
                             .cells(loc)
                             .iter()
-                            .filter_map(|sq| sq.style_id_checked())
-                            .filter(|&id| id != DEFAULT_STYLE_ID && !is_live(live, id)),
+                            .filter_map(|&sq| I::of(sq))
+                            .filter(|&id| !is_live(live, id)),
                     );
                     ids.sort_unstable();
                     ids.dedup();
@@ -1959,23 +2008,21 @@ impl Storage<Square> {
         }
     }
 
-    /// Give every cell whose style id isn't in `live` the one `replace` has
+    /// Give every cell whose id isn't in `live` the one `replace` has
     /// for it. Only the pages with such cells are written; a compressed one
     /// is compressed again.
-    pub(crate) fn replace_styles(
+    pub(crate) fn replace_ids<I: CellIds>(
         &mut self,
         live: &[u64],
-        replace: impl Fn(StyleId) -> StyleId,
+        replace: impl Fn(u16) -> u16,
     ) {
         self.forget();
-        let is_live = |id: u16| {
-            id == DEFAULT_STYLE_ID || live[id as usize / 64] >> (id % 64) & 1 != 0
-        };
+        let is_live = |id: u16| live[id as usize / 64] >> (id % 64) & 1 != 0;
         let rewrite = |cells: &mut [Square]| {
             let mut changed = false;
             for sq in cells {
-                if let Some(id) = sq.style_id_checked().filter(|&id| !is_live(id)) {
-                    sq.set_style_id(replace(id));
+                if let Some(id) = I::of(*sq).filter(|&id| !is_live(id)) {
+                    I::set(sq, replace(id));
                     changed = true;
                 }
             }
@@ -1985,7 +2032,7 @@ impl Storage<Square> {
             let header = self.headers[i];
             let loc = header.loc();
             if loc != NO_LOC
-                && header.has_styles()
+                && I::row_has(header)
                 && !self.pages.is_packed(loc)
                 && rewrite(self.pages.cells_mut(loc))
             {
@@ -1997,7 +2044,7 @@ impl Storage<Square> {
             let pool = self.pages.pool();
             let block = match &self.pages.pages()[p].state {
                 PageState::Packed(block)
-                    if !block.styles.iter().all(|&id| is_live(id)) =>
+                    if !I::of_block(block).iter().all(|&id| is_live(id)) =>
                 {
                     let mut buf = PageBuf::copy_of(block.cells(), pool);
                     rewrite(buf.as_mut_slice());

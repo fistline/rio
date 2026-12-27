@@ -767,9 +767,21 @@ impl<T: Default> Grid<T> {
 
 use crate::crosswords::square::Square;
 
-use crate::crosswords::style::{
-    Style, StyleFlags, StyleId, DEFAULT_STYLE_ID, STYLES_FULL, STYLES_KEPT,
-};
+use storage::{CellIds, ExtrasIds, StyleIds};
+
+fn has_id(ids: &[u64], id: u16) -> bool {
+    ids[id as usize / 64] >> (id % 64) & 1 != 0
+}
+
+fn set_id(ids: &mut [u64], id: u16) {
+    ids[id as usize / 64] |= 1 << (id % 64);
+}
+
+fn ids_in(ids: &[u64]) -> usize {
+    ids.iter().map(|word| word.count_ones() as usize).sum()
+}
+
+use crate::crosswords::style::{Style, StyleId, DEFAULT_STYLE_ID, IDS_FULL, IDS_KEPT};
 
 // A guard on a row's size in the ring (every row pays for it): one `u64`.
 // Set it again, on purpose, when a field is added.
@@ -823,14 +835,6 @@ impl Grid<Square> {
         }
     }
 
-    /// Free extras slots no longer referenced by any cell.
-    ///
-    /// Cells are overwritten and rows drop off the scrollback ring without
-    /// freeing their extras slot, so a session heavy on per-cell extras
-    /// eventually exhausts the u16 id space.
-    /// Mark every slot referenced by a live row (visible + history) or a
-    /// cursor template, then free the rest. Swept graphic slots drop their
-    /// slot contents (hyperlinks, zero-width overlays).
     /// Allocate an extras slot, transparently running the cadence
     /// mark-and-sweep when it is due. Callers never orchestrate
     /// reclamation; the table counts allocations internally and this
@@ -845,62 +849,103 @@ impl Grid<Square> {
         self.extras_table.alloc(extras)
     }
 
+    /// Free extras slots no longer referenced by any cell.
+    ///
+    /// Cells are overwritten and rows drop off the scrollback ring without
+    /// freeing their extras slot, so a session heavy on per-cell extras
+    /// eventually exhausts the u16 id space.
+    /// Mark every slot referenced by a live row (visible + history) or a
+    /// cursor template, then free the rest. When nearly all are referenced,
+    /// the oldest rows let go of their links.
     pub fn reclaim_extras(&mut self) {
-        let live = self.collect_live_ids(
-            |sq| sq.extras_id_checked(),
-            |header| !header.has_extras(),
-            |b| &b.extras,
-        );
+        let mut live = self.collect_live_ids::<ExtrasIds>();
+        if ids_in(&live) >= IDS_FULL {
+            live = self.unlink_oldest_rows(&live);
+        }
         self.extras_table.sweep_unmarked(&live);
     }
 
-    /// Bitset of every id yielded by `id_of` over this grid's live
-    /// squares: the cells of every raw-storage row `skip_row` doesn't
-    /// exclude, plus the cursor templates. A skipped row asserts that
-    /// none of its cells can yield an id (the extras sweep skips on
-    /// `Row::has_extras`); a stale skip flag makes the sweep free live
-    /// ids. The walk covers the raw ring, not the Line-indexed window,
-    /// because a scrollback shrink keeps up to `MAX_CACHE_SIZE` rows'
-    /// content intact beyond `len` and a later grow re-exposes them
-    /// verbatim, so their ids must stay live too. Shared by the styles
-    /// and extras mark-and-sweeps so the live-root set is maintained in
-    /// one place.
-    fn collect_live_ids(
-        &self,
-        id_of: impl Fn(&Square) -> Option<u16>,
-        skip_row: impl Fn(RowHeader) -> bool,
-        packed_ids: impl Fn(&compress::Block<Square>) -> &[u16],
-    ) -> Vec<u64> {
-        let mut live = vec![0u64; ID_BITSET_WORDS];
-        let mut set = |id: u16| live[id as usize / 64] |= 1u64 << (id % 64);
+    /// Every id is in use, so new output would have no links: a listing with
+    /// a link for each file, long enough. The rows on screen and the newest
+    /// others keep theirs. Returns the ids in use now.
+    fn unlink_oldest_rows(&mut self, used: &[u64]) -> Vec<u64> {
+        let mut live = self.newest_ids::<ExtrasIds>();
+        // A cell of a registered glyph goes on showing it.
+        let table = &self.extras_table;
+        let glyph = |id: u16| table.get(id).and_then(|extras| extras.glyph);
+        let glyphs: Vec<(u16, u32)> = (1..=u16::MAX)
+            .filter(|&id| has_id(used, id) && !has_id(&live, id))
+            .filter_map(|id| Some((id, glyph(id)?)))
+            .collect();
+        self.extras_table.sweep_unmarked(&live);
+        let mut plain: rustc_hash::FxHashMap<u16, u16> = Default::default();
+        for (id, glyph) in glyphs {
+            let extras = crate::crosswords::square::Extras {
+                glyph: Some(glyph),
+                ..Default::default()
+            };
+            plain.insert(id, self.extras_table.alloc(extras));
+        }
+        self.raw
+            .replace_ids::<ExtrasIds>(&live, |id| plain.get(&id).copied().unwrap_or(0));
+        for &id in plain.values() {
+            set_id(&mut live, id);
+        }
+        live
+    }
+
+    /// Bitset of every id of the table `I` over this grid's live
+    /// squares: the cells of every raw-storage row that may carry one,
+    /// plus the cursor templates. A row that says it carries none (the
+    /// extras sweep skips on `Row::has_extras`) must be right; a stale
+    /// flag makes the sweep free live ids. The walk covers the raw
+    /// ring, not the Line-indexed window, because a scrollback shrink
+    /// keeps up to `MAX_CACHE_SIZE` rows' content intact beyond `len`
+    /// and a later grow re-exposes them verbatim, so their ids must
+    /// stay live too. Shared by the styles and extras mark-and-sweeps
+    /// so the live-root set is maintained in one place.
+    fn collect_live_ids<I: CellIds>(&self) -> Vec<u64> {
+        let mut live = self.template_ids::<I>();
         self.raw.for_each_plain_row(|header, cells| {
-            if skip_row(header) {
+            if !I::row_has(header) {
                 debug_assert!(
-                    cells.iter().all(|sq| id_of(sq).is_none()),
-                    "skip_row excluded a row that still carries live ids",
+                    cells.iter().all(|&sq| I::of(sq).is_none()),
+                    "a row that says it carries no ids still does",
                 );
                 return;
             }
-            for id in cells.iter().filter_map(&id_of) {
-                set(id);
+            for id in cells.iter().filter_map(|&sq| I::of(sq)) {
+                set_id(&mut live, id);
             }
         });
         // A compressed page's ids are its block's, kept beside it: marked
         // once per block, nothing decoded.
         self.raw.for_each_packed(|block| {
-            for &id in packed_ids(block) {
-                set(id);
+            for &id in I::of_block(block) {
+                set_id(&mut live, id);
             }
         });
-        for template in [
-            &self.cursor.template,
-            &self.saved_cursor.template,
-            &self.blank,
-        ] {
-            if let Some(id) = id_of(template) {
-                set(id);
+        live
+    }
+
+    /// The ids of the cursor templates, in a bitset.
+    fn template_ids<I: CellIds>(&self) -> Vec<u64> {
+        let mut live = vec![0u64; ID_BITSET_WORDS];
+        for template in [self.cursor.template, self.saved_cursor.template, self.blank] {
+            if let Some(id) = I::of(template) {
+                set_id(&mut live, id);
             }
         }
+        live
+    }
+
+    /// The ids that stay when the table `I` is full: the templates', and up
+    /// to [`IDS_KEPT`] of the newest rows'.
+    fn newest_ids<I: CellIds>(&self) -> Vec<u64> {
+        let mut live = self.template_ids::<I>();
+        let (screen, offset) = (self.screen_lines(), self.display_offset);
+        self.raw
+            .mark_newest::<I>(screen, offset, &mut live, IDS_KEPT);
         live
     }
 
@@ -1035,17 +1080,10 @@ impl Grid<Square> {
     /// history) or a cursor template, then free the rest for reuse. When
     /// nearly all are referenced, the oldest rows let go of theirs.
     pub fn reclaim_styles(&mut self) {
-        // Id 0 (the default style) is never swept, so it needs no
-        // marking; filtering it also makes the skip contract exact: an
-        // unstyled row yields no ids at all.
-        let mut live = self.collect_live_ids(
-            |sq| sq.style_id_checked().filter(|&id| id != DEFAULT_STYLE_ID),
-            |header| !header.has_styles(),
-            |b| &b.styles,
-        );
-        let used: usize = live.iter().map(|w| w.count_ones() as usize).sum();
-        if used >= STYLES_FULL {
-            live = self.fade_oldest_rows();
+        // Id 0 (the default style) is never swept, so it needs no marking.
+        let mut live = self.collect_live_ids::<StyleIds>();
+        if ids_in(&live) >= IDS_FULL {
+            live = self.fade_oldest_rows(&live);
         }
         // Scale the post-sweep re-arm floor with the walk cost, so a big
         // ring cannot be re-walked more than once per ~256 cells of it.
@@ -1066,50 +1104,51 @@ impl Grid<Square> {
     /// Every id is in use, so new output would come out in the default
     /// style: pictures in the history, each cell in colours of its own. The
     /// rows on screen and the newest others keep their styles, and the cells
-    /// further up whose style isn't among those lose its colours (not its
-    /// bold, underline and the like). Returns the ids in use now.
-    fn fade_oldest_rows(&mut self) -> Vec<u64> {
-        let mut live = vec![0u64; ID_BITSET_WORDS];
-        for template in [
-            &self.cursor.template,
-            &self.saved_cursor.template,
-            &self.blank,
-        ] {
-            if let Some(id) = template.style_id_checked() {
-                live[id as usize / 64] |= 1 << (id % 64);
+    /// further up whose style isn't among those lose its RGB colours (not
+    /// those of the palette, its bold, underline and the like). Returns the
+    /// ids in use now.
+    fn fade_oldest_rows(&mut self, used: &[u64]) -> Vec<u64> {
+        /// Styles without RGB colours that stay, too: many more than
+        /// programs use, and far fewer than would fill the table.
+        const PALETTE_KEPT: usize = 8 * 1024;
+        let mut live = self.newest_ids::<StyleIds>();
+        let styles = self.style_set.styles().to_vec();
+        let mut room = PALETTE_KEPT;
+        let mut faded = Vec::new();
+        for (id, &style) in styles.iter().enumerate() {
+            let id = id as StyleId;
+            if !has_id(used, id) || has_id(&live, id) {
+                continue;
+            }
+            if room > 0 && style == style.without_rgb() {
+                set_id(&mut live, id);
+                room -= 1;
+            } else {
+                faded.push(id);
             }
         }
-        self.raw.mark_newest_styles(
-            self.screen_lines(),
-            self.display_offset,
-            &mut live,
-            STYLES_KEPT,
-        );
-        // What each id was before the ids are free for the styles without
-        // colours, of which there are few.
-        let flags: Vec<StyleFlags> =
-            self.style_set.styles().iter().map(|s| s.flags).collect();
         self.style_set.sweep_unmarked(&live, 0);
-        let mut plain: rustc_hash::FxHashMap<StyleFlags, StyleId> = Default::default();
-        for (id, &flags) in flags.iter().enumerate() {
-            if live[id / 64] >> (id % 64) & 1 == 0 && !flags.is_empty() {
-                plain.entry(flags).or_insert_with(|| {
-                    self.style_set.intern(Style {
-                        flags,
-                        ..Style::default()
-                    })
-                });
+        let mut ids: rustc_hash::FxHashMap<Style, StyleId> = Default::default();
+        let mut now = vec![DEFAULT_STYLE_ID; styles.len()];
+        for id in faded {
+            let mut style = styles[id as usize].without_rgb();
+            if ids.len() >= room {
+                style = Style {
+                    flags: style.flags,
+                    ..Style::default()
+                };
+            }
+            if style != Style::default() {
+                now[id as usize] = *ids
+                    .entry(style)
+                    .or_insert_with(|| self.style_set.intern(style));
             }
         }
-        self.raw.replace_styles(&live, |id| {
-            let flags = flags
-                .get(id as usize)
-                .copied()
-                .unwrap_or(StyleFlags::empty());
-            plain.get(&flags).copied().unwrap_or(DEFAULT_STYLE_ID)
+        self.raw.replace_ids::<StyleIds>(&live, |id| {
+            now.get(id as usize).copied().unwrap_or(DEFAULT_STYLE_ID)
         });
-        for &id in plain.values() {
-            live[id as usize / 64] |= 1 << (id % 64);
+        for &id in ids.values() {
+            set_id(&mut live, id);
         }
         live
     }

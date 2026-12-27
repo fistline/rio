@@ -117,6 +117,19 @@ pub struct Style {
 }
 
 impl Style {
+    /// Without its RGB colours, of which there are millions.
+    pub(crate) fn without_rgb(mut self) -> Style {
+        let rgb = |color: AnsiColor| matches!(color, AnsiColor::Spec(_));
+        if rgb(self.fg) {
+            self.fg = Style::default().fg;
+        }
+        if rgb(self.bg) {
+            self.bg = Style::default().bg;
+        }
+        self.underline_color = self.underline_color.filter(|&color| !rgb(color));
+        self
+    }
+
     /// Whether this style renders anything on a BLANK cell: a
     /// non-default background, an underline, a strikeout, or inverse
     /// (which paints the fg color as the cell's ground). Fg-only
@@ -188,14 +201,15 @@ const TOMBSTONE_KEY: u128 = 1 << 127;
 /// recovery, coming even while interns fall back to the default style.
 const SWEEP_MIN_NOVEL: usize = 4096;
 
-/// Styles still in use after a sweep from which on the oldest rows let go
-/// of theirs (`Grid::fade_oldest_rows`): with fewer ids left than a sweep's
-/// floor, novel styles would fall back to the default until the next one.
-pub(crate) const STYLES_FULL: usize = u16::MAX as usize - 2 * SWEEP_MIN_NOVEL;
+/// Ids still in use after a sweep (of this table, or of the links': both have
+/// 16-bit ids) from which on the oldest rows let go of theirs: with fewer left
+/// than a sweep's floor, novel styles would fall back to the default until the
+/// next one.
+pub(crate) const IDS_FULL: usize = u16::MAX as usize - 2 * SWEEP_MIN_NOVEL;
 
-/// Styles the newest rows keep then: the rest is room for new ones, so that
-/// this isn't done again for a while.
-pub(crate) const STYLES_KEPT: usize = (u16::MAX as usize + 1) / 4 * 3;
+/// Ids the newest rows keep then: the rest is room for new ones, so that this
+/// isn't done again for a while.
+pub(crate) const IDS_KEPT: usize = (u16::MAX as usize + 1) / 4 * 3;
 
 /// No sweep runs while the table is smaller than this, no matter the
 /// cadence: sessions with modest style sets never pay the ring walk,

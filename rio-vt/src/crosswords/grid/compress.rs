@@ -442,14 +442,15 @@ mod tests {
     /// Every cell of a picture in colours of its own, picture after picture:
     /// the style table fills up. The rows on screen (a status line below the
     /// scrolling region, written before all of them, too) and the newest
-    /// ones keep theirs; the oldest lose the colours, not the text nor the
-    /// bold.
+    /// ones keep theirs; the oldest lose the colours, not the text, the bold
+    /// nor the colours of the palette.
     #[test]
     fn a_full_style_table_takes_the_colours_of_the_oldest_rows() {
         use crate::config::colors::{AnsiColor, NamedColor};
         for compress in [false, true] {
             let mut a = T::new(100, 10, 2_000);
             a.feed(b"\x1b[10;1H\x1b[38;2;250;2;3mstatus\x1b[0m\x1b[1;9r\x1b[1;1H");
+            a.feed(b"\x1b[35mlog\x1b[0m\r\n");
             let mut n = 0u32;
             for row in 0..900 {
                 let mut line = String::new();
@@ -480,13 +481,59 @@ mod tests {
                 assert_eq!(coloured(line), 100, "row {line}, compressed: {compress}");
             }
             assert_eq!(coloured(9), "status".len(), "compressed: {compress}");
-            let oldest = -(g.history_size() as i32) + 1;
-            for (c, style) in cells(oldest) {
+            let oldest = -(g.history_size() as i32);
+            let log: Vec<_> = cells(oldest).take(3).collect();
+            for (cell, c) in log.iter().zip("log".chars()) {
+                assert_eq!(cell.0, c);
+                assert_eq!(cell.1.fg, AnsiColor::Named(NamedColor::Magenta));
+            }
+            for (c, style) in cells(oldest + 1) {
                 assert_eq!(c, 'x');
                 assert_eq!(style.fg, AnsiColor::Named(NamedColor::Foreground));
                 assert!(style
                     .flags
                     .contains(crate::crosswords::style::StyleFlags::BOLD));
+            }
+        }
+    }
+
+    /// A link in every other cell: the links of the oldest rows go when the
+    /// table is full, not those of new output, and a line costs no more then.
+    #[test]
+    fn a_full_table_of_links_lets_go_of_the_oldest() {
+        for compress in [false, true] {
+            let mut a = T::new(100, 10, 2_000);
+            for row in 0..2_000 {
+                let mut line = String::new();
+                for n in 0..50 {
+                    line += &format!("\x1b]8;;f:{row}/{n}\x07x\x1b]8;;\x07 ");
+                }
+                a.feed(format!("{line}\r\n").as_bytes());
+                if compress && row % 50 == 49 {
+                    a.term.compress_history(None);
+                }
+            }
+            let g = &a.term.grid;
+            let oldest = -(g.history_size() as i32);
+            for line in oldest..0 {
+                let row = 2_000 - 9 + line;
+                for n in 0..50 {
+                    let sq = g[Line(line)][Column(2 * n)];
+                    assert_eq!(sq.c(), 'x');
+                    let extras =
+                        sq.extras_id_checked().and_then(|id| g.extras_table.get(id));
+                    let link = extras.and_then(|e| e.hyperlink.as_ref());
+                    let flagged = sq
+                        .cell_flags()
+                        .contains(crate::crosswords::square::CellFlags::HYPERLINK);
+                    assert_eq!(link.is_some(), flagged);
+                    match link {
+                        Some(link) => assert_eq!(link.uri(), format!("f:{row}/{n}")),
+                        None => {
+                            assert!(line < -900, "row {line}, compressed: {compress}")
+                        }
+                    }
+                }
             }
         }
     }
