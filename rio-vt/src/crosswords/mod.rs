@@ -1080,7 +1080,6 @@ impl<U: EventListener> Crosswords<U> {
     /// [`Self::find_redrawn_prompt`].
     fn keep_prompt_layout(&mut self) {
         let cursor = self.cursor_abs_row();
-        let screen = cursor - i64::from(self.grid.cursor.pos.row.0);
         let cols = self.grid.columns();
         let Some(prompt) = self.prompt_redraw.as_mut() else {
             return;
@@ -1097,12 +1096,6 @@ impl<U: EventListener> Crosswords<U> {
         });
         drawn.cursor.take_if(|row| *row != cursor);
         prompt.up = (0, cursor);
-        // Output without a newline can wrap into the row of the prompt, and
-        // the reflow must not join them.
-        let above = Line((prompt.row - screen) as i32 - 1);
-        if above >= self.grid.topmost_line() {
-            self.grid[above][Column(cols - 1)].set_wrapline(false);
-        }
     }
 
     /// After the width changed: find the prompt again.
@@ -1331,15 +1324,6 @@ impl<U: EventListener> Crosswords<U> {
             return;
         }
         self.end_sync_update();
-        // Move vi mode cursor with the content.
-        let history_size = self.history_size();
-        let mut delta = num_lines as i32 - old_lines as i32;
-        let min_delta =
-            std::cmp::min(0, num_lines as i32 - self.grid.cursor.pos.row.0 - 1);
-
-        delta = std::cmp::min(std::cmp::max(delta, min_delta), history_size as i32);
-        self.vi_mode_cursor.pos.row += delta;
-
         // Image placements (kitty and sixel/iTerm2) anchor at absolute
         // rows. A column reflow moves content to different rows, so ask
         // each grid to record an exact old-row to new-row mapping while
@@ -1367,8 +1351,10 @@ impl<U: EventListener> Crosswords<U> {
         self.grid.track_reflow_remap =
             active_has_placements || self.prompt_redraw.is_some();
         self.inactive_grid.track_reflow_remap = inactive_has_placements;
-        self.grid.resize(!is_alt, num_lines, num_cols);
+        let down = self.grid.resize(!is_alt, num_lines, num_cols);
         self.inactive_grid.resize(is_alt, num_lines, num_cols);
+        // Move vi mode cursor with the content.
+        self.vi_mode_cursor.pos.row += down;
         self.grid.track_reflow_remap = false;
         self.inactive_grid.track_reflow_remap = false;
         let active_remap = self.grid.reflow_remap.take();
@@ -1386,7 +1372,7 @@ impl<U: EventListener> Crosswords<U> {
         } else if let Some(selection) = self.selection.take() {
             let max_lines = std::cmp::max(num_lines, old_lines) as i32;
             let range = Line(0)..Line(max_lines);
-            self.selection = selection.rotate(&self.grid, &range, -delta);
+            self.selection = selection.rotate(&self.grid, &range, -down);
         }
 
         self.clamp_vi_cursor_to_viewport();
@@ -5520,6 +5506,19 @@ impl<U: EventListener> Handler for Crosswords<U> {
                     && kind == SemanticPrompt::PromptContinuation;
                 if !started {
                     self.mark_row(row, kind);
+                }
+                // Output without a newline wraps into the row of the prompt
+                // (zsh fills its row with blanks); they are two lines.
+                let above = row - 1;
+                if kind == SemanticPrompt::Prompt
+                    && self.grid.cursor.pos.col == Column(0)
+                    && above >= self.grid.topmost_line()
+                {
+                    self.reset_row_wrap(above);
+                    // A view that keeps rows learns that this one ends.
+                    if above >= Line(0) {
+                        self.damage.damage_line(above.0 as usize);
+                    }
                 }
             }
             SemanticMark::Input { until_eol } => {
@@ -11312,6 +11311,87 @@ mod tests {
         assert!(cw.peek_damage_event().is_none());
     }
 
+    /// What a program cleared does not come back when the screen gets taller,
+    /// and what only scrolled off does.
+    #[test]
+    fn a_cleared_screen_stays_cleared_when_it_grows() {
+        let rows = |text: &str, heights: &[usize]| -> (Vec<String>, i32) {
+            let shape = CursorShape::Block;
+            let window = crate::event::WindowId::from(0);
+            let size = |rows| CrosswordsSize::new(10, rows);
+            let mut cw = Crosswords::new(size(4), shape, VoidListener {}, window, 0, 99);
+            let mut parser = crate::performer::handler::Processor::default();
+            let text = format!("1\r\n2\r\n3\r\n4\r\n5\r\n6{text}");
+            parser.advance(&mut cw, text.as_bytes());
+            for rows in heights {
+                cw.resize(size(*rows));
+            }
+            let row = |line| {
+                (0..10)
+                    .map(|x| cw.grid[Line(line)][Column(x)].c())
+                    .collect()
+            };
+            let shown = (0..cw.screen_lines() as i32).map(row);
+            let shown =
+                shown.map(|row: String| row.replace('\0', " ").trim_end().to_owned());
+            (shown.collect(), cw.grid.cursor.pos.row.0)
+        };
+        let is = |rows: &[&str], cursor| {
+            (rows.iter().map(|r| r.to_string()).collect(), cursor)
+        };
+        assert_eq!(rows("", &[6]), is(&["1", "2", "3", "4", "5", "6"], 5));
+        let clear = "\x1b[H\x1b[2J$";
+        assert_eq!(rows(clear, &[6]), is(&["$", "", "", "", "", ""], 0));
+        assert_eq!(rows(clear, &[2, 6]), is(&["$", "", "", "", "", ""], 0));
+        // Text below the cursor: a program that draws under its input line.
+        let under = "\x1b[2A";
+        assert_eq!(rows(under, &[6]), is(&["1", "2", "3", "4", "5", "6"], 3));
+    }
+
+    /// zsh fills the row of an output without a newline with blanks, which wrap
+    /// into the row where its prompt starts.
+    #[test]
+    fn a_prompt_is_a_line_of_its_own_after_output_without_a_newline() {
+        let shown = |mark: &str, to: usize| -> Vec<String> {
+            let shape = CursorShape::Block;
+            let window = crate::event::WindowId::from(0);
+            let size = |cols| CrosswordsSize::new(cols, 6);
+            let mut cw = Crosswords::new(size(10), shape, VoidListener {}, window, 0, 99);
+            let mut parser = crate::performer::handler::Processor::default();
+            let prompt = format!("\r \r\x1b[J{mark}");
+            let text = format!("out%{:9}{prompt}$ a\r\nb\r\n{mark}$ ", "");
+            parser.advance(&mut cw, text.as_bytes());
+            cw.resize(size(to));
+            let rows = (0..6).map(|line| {
+                let cells = (0..cw.columns()).map(|x| cw.grid[Line(line)][Column(x)].c());
+                let row: String =
+                    cells.map(|c| if c == '\0' { ' ' } else { c }).collect();
+                row.trim_end().to_owned()
+            });
+            rows.filter(|row| !row.is_empty()).collect()
+        };
+        for cols in [7, 10, 20] {
+            assert_eq!(shown("\x1b]133;P;k=i\x07", cols), ["out%", "$ a", "b", "$"]);
+        }
+        // Nothing says so without a mark, and one inside a row says nothing.
+        assert_eq!(shown("", 20)[0], "out%      $ a");
+        assert_eq!(shown("\x1b[C\x1b]133;P\x07", 20)[0], "out%       $ a");
+
+        // The row above is drawn anew by who keeps rows.
+        let mut cw = make_crosswords();
+        let mut parser = crate::performer::handler::Processor::default();
+        let blanks = " ".repeat(cw.columns());
+        parser.advance(&mut cw, format!("%{blanks}\r").as_bytes());
+        cw.reset_damage();
+        parser.advance(&mut cw, b"\x1b]133;P\x07");
+        match cw.damage() {
+            TermDamage::Partial(rows) => {
+                assert_eq!(rows.map(|row| row.line).collect::<Vec<_>>(), [0, 1])
+            }
+            TermDamage::Full => panic!("two rows changed"),
+        }
+    }
+
     /// A shell that draws its prompt again after a resize goes up as many rows
     /// as the prompt took at the old width, clears from there, and draws.
     #[test]
@@ -11383,8 +11463,8 @@ mod tests {
         // No prompt is there any more, or none that has rows of its own: what
         // goes up now means its own rows.
         for (end, left) in [
-            ("\x1b[?2004l\r\n", "keptend"),
-            ("\x1b]133;C\x07\r\n", "keptend"),
+            ("\x1b[?2004l\r\n", "keptpartial%end"),
+            ("\x1b]133;C\x07\r\n", "keptpartial%end"),
             ("\x1b[?1049h\x1b[H\r\n", "end"),
             ("\x1bc\r\n", "end"),
             ("\x1b[H\x1b[J\r\n", "end"),
@@ -13453,6 +13533,21 @@ mod tests {
 
         cw.resize(CrosswordsSize::new(10, 3));
         assert_eq!(cw.selection_to_string().as_deref(), Some("ccc"));
+
+        // The rows below a cleared screen come from nowhere: nothing moves.
+        let mut parser = crate::performer::handler::Processor::default();
+        parser.advance(&mut cw, b"\x1b[H\x1b[2Jfff");
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Pos::new(Line(0), Column(0)),
+            Side::Left,
+        );
+        selection.update(Pos::new(Line(0), Column(2)), Side::Right);
+        cw.selection = Some(selection);
+        cw.vi_mode_cursor.pos.row = Line(1);
+        cw.resize(CrosswordsSize::new(10, 5));
+        assert_eq!(cw.selection_to_string().as_deref(), Some("fff"));
+        assert_eq!(cw.vi_mode_cursor.pos.row, Line(1));
 
         // A column change cannot be followed and drops the selection.
         cw.resize(CrosswordsSize::new(8, 3));

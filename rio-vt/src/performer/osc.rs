@@ -201,7 +201,7 @@ pub(super) fn text_lossy(bytes: &[u8]) -> Cow<'_, str> {
 /// Longest title (in bytes) a program can set. Longer titles are
 /// ignored rather than truncated, so a cut never lands mid-word or
 /// mid-character.
-pub(super) const MAX_TITLE_BYTES: usize = 255;
+pub(super) const MAX_TITLE_BYTES: usize = 1024;
 
 /// OSC 0 / OSC 2: the window title, everything after `0;` or `2;`.
 /// A title with invalid UTF-8 or longer than [`MAX_TITLE_BYTES`] is
@@ -1470,9 +1470,9 @@ mod tests {
 
         // The limit is in bytes: a multi-byte title near the limit
         // is accepted or rejected whole, never cut mid-character.
-        let wide = "é".repeat(MAX_TITLE_BYTES / 2); // 254 bytes
+        let wide = "é".repeat(MAX_TITLE_BYTES / 2);
         assert_eq!(parse_title(&[b"0", wide.as_bytes()]), Some(wide));
-        let wide_over = "é".repeat(MAX_TITLE_BYTES / 2 + 1); // 256 bytes
+        let wide_over = "é".repeat(MAX_TITLE_BYTES / 2 + 1);
         assert_eq!(parse_title(&[b"0", wide_over.as_bytes()]), None);
     }
 }

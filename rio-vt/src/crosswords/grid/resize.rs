@@ -14,7 +14,9 @@ use std::mem;
 
 impl Grid<Square> {
     /// Resize the grid's width and/or height.
-    pub fn resize(&mut self, reflow: bool, lines: usize, columns: usize) {
+    ///
+    /// Returns how many rows down the change of the height moved the text.
+    pub fn resize(&mut self, reflow: bool, lines: usize, columns: usize) -> i32 {
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
         let blank = mem::take(&mut self.blank);
@@ -56,6 +58,7 @@ impl Grid<Square> {
         // Restore the template cells.
         self.cursor.template = template;
         self.blank = blank;
+        down
     }
 
     fn wraps(&self, line: Line) -> bool {
@@ -120,18 +123,26 @@ impl Grid<Square> {
     ///
     /// Rio keeps the cursor at the bottom of the terminal as long as there
     /// is scrollback available. Once scrollback is exhausted, new lines are
-    /// simply added to the bottom of the screen.
+    /// simply added to the bottom of the screen. So they are when the screen
+    /// ends in blank rows below the cursor: what was cleared stays cleared.
     ///
     /// Returns how many rows down the text went.
     fn grow_lines(&mut self, target: usize) -> i32 {
         let lines_added = target - self.lines;
+        let below = self.cursor.pos.row.0 + 1..self.lines as i32;
+        let cleared =
+            !below.is_empty() && below.into_iter().all(|l| self.row(Line(l)).is_clear());
 
         // Need to resize before updating buffer.
         self.raw.grow_visible_lines(target);
         self.lines = target;
 
         let history_size = self.history_size();
-        let from_history = min(history_size, lines_added);
+        let from_history = if cleared {
+            0
+        } else {
+            min(history_size, lines_added)
+        };
 
         // Move existing lines up for every line that couldn't be pulled from history.
         if from_history != lines_added {
