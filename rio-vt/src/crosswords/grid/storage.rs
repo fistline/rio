@@ -9,7 +9,7 @@ use std::ptr;
 use std::slice;
 use std::sync::Arc;
 
-use super::buffer::Pool;
+use super::buffer::{PageBuf, Pool};
 use super::compress::{self, Block, HistoryMemory, BLOCK_ROWS};
 use super::marks::{Marks, MarksTable, NO_MARKS};
 use super::pages::{
@@ -19,6 +19,7 @@ use super::row::RowHeader;
 use super::view::{MarksMut, RowCells, RowMut, RowRef};
 use super::{GridSquare, Row};
 use crate::crosswords::square::Square;
+use crate::crosswords::style::{StyleId, DEFAULT_STYLE_ID};
 use crate::crosswords::Column;
 use crate::crosswords::Line;
 
@@ -1883,6 +1884,114 @@ impl Storage<Square> {
     #[inline]
     fn ring_index(&self, positive: usize) -> usize {
         (self.zero + positive) % self.headers.len()
+    }
+
+    /// Mark the style ids the rows use in `live`, the rows on screen first,
+    /// then the ones in the viewport (`offset` up), then the others from
+    /// the newest to the oldest, as long as at most `keep` are marked. A
+    /// compressed page is taken whole, its block knows its ids.
+    pub(crate) fn mark_newest_styles(
+        &self,
+        screen_lines: usize,
+        offset: usize,
+        live: &mut [u64],
+        keep: usize,
+    ) {
+        let top = self.headers.len();
+        let is_live =
+            |live: &[u64], id: u16| live[id as usize / 64] >> (id % 64) & 1 != 0;
+        let mut used: usize = live.iter().map(|w| w.count_ones() as usize).sum();
+        let mut seen = vec![false; self.pages.pages().len()];
+        let mut ids: Vec<u16> = Vec::new();
+        for b in (0..screen_lines)
+            .chain(offset..offset + screen_lines)
+            .chain(0..top)
+            .filter(|&b| b < top)
+        {
+            let header = self.headers[self.ring_index(b)];
+            let loc = header.loc();
+            if loc == NO_LOC || !header.has_styles() {
+                continue;
+            }
+            ids.clear();
+            let page = Pages::<Square>::page_of(loc);
+            match &self.pages.pages()[page].state {
+                PageState::Packed(block) => {
+                    if std::mem::replace(&mut seen[page], true) {
+                        continue;
+                    }
+                    ids.extend(block.styles.iter().filter(|&&id| !is_live(live, id)));
+                }
+                _ => {
+                    ids.extend(
+                        self.pages
+                            .cells(loc)
+                            .iter()
+                            .filter_map(|sq| sq.style_id_checked())
+                            .filter(|&id| id != DEFAULT_STYLE_ID && !is_live(live, id)),
+                    );
+                    ids.sort_unstable();
+                    ids.dedup();
+                }
+            }
+            if used + ids.len() > keep {
+                return;
+            }
+            used += ids.len();
+            for &id in &ids {
+                live[id as usize / 64] |= 1 << (id % 64);
+            }
+        }
+    }
+
+    /// Give every cell whose style id isn't in `live` the one `replace` has
+    /// for it. Only the pages with such cells are written; a compressed one
+    /// is compressed again.
+    pub(crate) fn replace_styles(
+        &mut self,
+        live: &[u64],
+        replace: impl Fn(StyleId) -> StyleId,
+    ) {
+        self.forget();
+        let is_live = |id: u16| {
+            id == DEFAULT_STYLE_ID || live[id as usize / 64] >> (id % 64) & 1 != 0
+        };
+        let rewrite = |cells: &mut [Square]| {
+            let mut changed = false;
+            for sq in cells {
+                if let Some(id) = sq.style_id_checked().filter(|&id| !is_live(id)) {
+                    sq.set_style_id(replace(id));
+                    changed = true;
+                }
+            }
+            changed
+        };
+        for i in 0..self.headers.len() {
+            let header = self.headers[i];
+            let loc = header.loc();
+            if loc != NO_LOC
+                && header.has_styles()
+                && !self.pages.is_packed(loc)
+                && rewrite(self.pages.cells_mut(loc))
+            {
+                self.headers[i].set_dirty(true);
+            }
+        }
+        let mut scratch = compress::Scratch::default();
+        for p in 0..self.pages.pages().len() {
+            let pool = self.pages.pool();
+            let block = match &self.pages.pages()[p].state {
+                PageState::Packed(block)
+                    if !block.styles.iter().all(|&id| is_live(id)) =>
+                {
+                    let mut buf = PageBuf::copy_of(block.cells(), pool);
+                    rewrite(buf.as_mut_slice());
+                    compress::encode(buf.as_slice(), pool, &mut scratch)
+                }
+                _ => continue,
+            };
+            self.pages.page_mut(p).state = PageState::Packed(Arc::new(block));
+        }
     }
 
     /// Compress the pages whose rows are all history: not on the screen

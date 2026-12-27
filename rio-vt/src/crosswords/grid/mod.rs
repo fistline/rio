@@ -767,7 +767,9 @@ impl<T: Default> Grid<T> {
 
 use crate::crosswords::square::Square;
 
-use crate::crosswords::style::{Style, StyleId, DEFAULT_STYLE_ID};
+use crate::crosswords::style::{
+    Style, StyleFlags, StyleId, DEFAULT_STYLE_ID, STYLES_FULL, STYLES_KEPT,
+};
 
 // A guard on a row's size in the ring (every row pays for it): one `u64`.
 // Set it again, on purpose, when a field is added.
@@ -1030,19 +1032,21 @@ impl Grid<Square> {
     /// freeing their style id, so a session that keeps generating novel
     /// truecolor pairs (gradients, animations) eventually exhausts the
     /// u16 id space. Mark every id referenced by a live row (visible +
-    /// history) or a cursor template, then free the rest for reuse.
+    /// history) or a cursor template, then free the rest for reuse. When
+    /// nearly all are referenced, the oldest rows let go of theirs.
     pub fn reclaim_styles(&mut self) {
         // Id 0 (the default style) is never swept, so it needs no
         // marking; filtering it also makes the skip contract exact: an
         // unstyled row yields no ids at all.
-        let live = self.collect_live_ids(
-            |sq| {
-                sq.style_id_checked()
-                    .filter(|&id| id != crate::crosswords::style::DEFAULT_STYLE_ID)
-            },
+        let mut live = self.collect_live_ids(
+            |sq| sq.style_id_checked().filter(|&id| id != DEFAULT_STYLE_ID),
             |header| !header.has_styles(),
             |b| &b.styles,
         );
+        let used: usize = live.iter().map(|w| w.count_ones() as usize).sum();
+        if used >= STYLES_FULL {
+            live = self.fade_oldest_rows();
+        }
         // Scale the post-sweep re-arm floor with the walk cost, so a big
         // ring cannot be re-walked more than once per ~256 cells of it.
         // Clamped well under the id space: a floor larger than the ids a
@@ -1057,6 +1061,57 @@ impl Grid<Square> {
             * self.raw.columns();
         let min_novel = (walked_cells / 256).min(u16::MAX as usize / 4);
         self.style_set.sweep_unmarked(&live, min_novel);
+    }
+
+    /// Every id is in use, so new output would come out in the default
+    /// style: pictures in the history, each cell in colours of its own. The
+    /// rows on screen and the newest others keep their styles, and the cells
+    /// further up whose style isn't among those lose its colours (not its
+    /// bold, underline and the like). Returns the ids in use now.
+    fn fade_oldest_rows(&mut self) -> Vec<u64> {
+        let mut live = vec![0u64; ID_BITSET_WORDS];
+        for template in [
+            &self.cursor.template,
+            &self.saved_cursor.template,
+            &self.blank,
+        ] {
+            if let Some(id) = template.style_id_checked() {
+                live[id as usize / 64] |= 1 << (id % 64);
+            }
+        }
+        self.raw.mark_newest_styles(
+            self.screen_lines(),
+            self.display_offset,
+            &mut live,
+            STYLES_KEPT,
+        );
+        // What each id was before the ids are free for the styles without
+        // colours, of which there are few.
+        let flags: Vec<StyleFlags> =
+            self.style_set.styles().iter().map(|s| s.flags).collect();
+        self.style_set.sweep_unmarked(&live, 0);
+        let mut plain: rustc_hash::FxHashMap<StyleFlags, StyleId> = Default::default();
+        for (id, &flags) in flags.iter().enumerate() {
+            if live[id / 64] >> (id % 64) & 1 == 0 && !flags.is_empty() {
+                plain.entry(flags).or_insert_with(|| {
+                    self.style_set.intern(Style {
+                        flags,
+                        ..Style::default()
+                    })
+                });
+            }
+        }
+        self.raw.replace_styles(&live, |id| {
+            let flags = flags
+                .get(id as usize)
+                .copied()
+                .unwrap_or(StyleFlags::empty());
+            plain.get(&flags).copied().unwrap_or(DEFAULT_STYLE_ID)
+        });
+        for &id in plain.values() {
+            live[id as usize / 64] |= 1 << (id % 64);
+        }
+        live
     }
 
     /// Build a "blank cell with this bg color" using the default style for

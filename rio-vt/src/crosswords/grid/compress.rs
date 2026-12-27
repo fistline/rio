@@ -405,6 +405,58 @@ mod tests {
         assert!(most <= need + other + 2, "{most} pages for {need}");
     }
 
+    /// Every cell of a picture in colours of its own, picture after picture:
+    /// the style table fills up. The rows on screen (a status line below the
+    /// scrolling region, written before all of them, too) and the newest
+    /// ones keep theirs; the oldest lose the colours, not the text nor the
+    /// bold.
+    #[test]
+    fn a_full_style_table_takes_the_colours_of_the_oldest_rows() {
+        use crate::config::colors::{AnsiColor, NamedColor};
+        for compress in [false, true] {
+            let mut a = T::new(100, 10, 2_000);
+            a.feed(b"\x1b[10;1H\x1b[38;2;250;2;3mstatus\x1b[0m\x1b[1;9r\x1b[1;1H");
+            let mut n = 0u32;
+            for row in 0..900 {
+                let mut line = String::new();
+                for _ in 0..100 {
+                    n += 1;
+                    let (r, g, b) = (n >> 16, (n >> 8) & 255, n & 255);
+                    line += &format!("\x1b[1;38;2;{r};{g};{b}mx");
+                }
+                a.feed(format!("{line}\x1b[0m\r\n").as_bytes());
+                if compress && row % 50 == 49 {
+                    a.term.compress_history(None);
+                }
+            }
+            let g = &a.term.grid;
+            let cells = |line: i32| {
+                (0..100).map(move |c| {
+                    let sq = g[Line(line)][Column(c)];
+                    (sq.c(), g.style_of(&sq))
+                })
+            };
+            let coloured = |line: i32| {
+                cells(line)
+                    .filter(|(_, s)| matches!(s.fg, AnsiColor::Spec(_)))
+                    .count()
+            };
+            // 90,000 colours went by, and the newest rows have theirs.
+            for line in -400..8 {
+                assert_eq!(coloured(line), 100, "row {line}, compressed: {compress}");
+            }
+            assert_eq!(coloured(9), "status".len(), "compressed: {compress}");
+            let oldest = -(g.history_size() as i32) + 1;
+            for (c, style) in cells(oldest) {
+                assert_eq!(c, 'x');
+                assert_eq!(style.fg, AnsiColor::Named(NamedColor::Foreground));
+                assert!(style
+                    .flags
+                    .contains(crate::crosswords::style::StyleFlags::BOLD));
+            }
+        }
+    }
+
     #[test]
     fn compressed_history_gives_its_pages_back() {
         let base = mapped();

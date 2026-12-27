@@ -188,6 +188,15 @@ const TOMBSTONE_KEY: u128 = 1 << 127;
 /// recovery, coming even while interns fall back to the default style.
 const SWEEP_MIN_NOVEL: usize = 4096;
 
+/// Styles still in use after a sweep from which on the oldest rows let go
+/// of theirs (`Grid::fade_oldest_rows`): with fewer ids left than a sweep's
+/// floor, novel styles would fall back to the default until the next one.
+pub(crate) const STYLES_FULL: usize = u16::MAX as usize - 2 * SWEEP_MIN_NOVEL;
+
+/// Styles the newest rows keep then: the rest is room for new ones, so that
+/// this isn't done again for a while.
+pub(crate) const STYLES_KEPT: usize = (u16::MAX as usize + 1) / 4 * 3;
+
 /// No sweep runs while the table is smaller than this, no matter the
 /// cadence: sessions with modest style sets never pay the ring walk,
 /// and after a spike the trailing-tombstone truncation can drop the
@@ -281,8 +290,9 @@ impl StyleSet {
     ///
     /// Saturates at `u16::MAX` styles per grid: any attempt to intern beyond
     /// that returns `DEFAULT_STYLE_ID`. `Grid::reclaim_styles` sweeps
-    /// unreferenced ids before the cap is reached, so hitting it means the
-    /// grid genuinely displays 65k distinct styles at once.
+    /// unreferenced ids before the cap is reached, and takes the oldest
+    /// rows' when all are in use, so hitting it means the grid genuinely
+    /// displays 65k distinct styles at once.
     pub fn intern(&mut self, style: Style) -> StyleId {
         let key = pack_style(&style);
         let slot = memo_index(key);
