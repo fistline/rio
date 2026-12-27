@@ -2801,6 +2801,21 @@ impl<U: EventListener> Crosswords<U> {
         }
     }
 
+    /// A prompt begins at the cursor. Output without a newline wraps into its
+    /// row (zsh fills the row of that with blanks); they are two lines.
+    fn end_line_above_prompt(&mut self) {
+        let Pos { row, col } = self.grid.cursor.pos;
+        let above = row - 1;
+        if col != Column(0) || above < self.grid.topmost_line() {
+            return;
+        }
+        self.reset_row_wrap(above);
+        // A view that keeps rows learns that this one ends.
+        if above >= Line(0) {
+            self.damage.damage_line(above.0 as usize);
+        }
+    }
+
     /// ICH on one row: insert `count` blanks at `col`, shifting the
     /// cells before `right` (the right margin, exclusive) right and
     /// dropping what passes it. Blanks take the current background
@@ -5437,6 +5452,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
             drawn: None,
             up: (0, row),
         });
+        self.end_line_above_prompt();
     }
 
     fn command_start(&mut self) {
@@ -5507,18 +5523,9 @@ impl<U: EventListener> Handler for Crosswords<U> {
                 if !started {
                     self.mark_row(row, kind);
                 }
-                // Output without a newline wraps into the row of the prompt
-                // (zsh fills its row with blanks); they are two lines.
-                let above = row - 1;
-                if kind == SemanticPrompt::Prompt
-                    && self.grid.cursor.pos.col == Column(0)
-                    && above >= self.grid.topmost_line()
-                {
-                    self.reset_row_wrap(above);
-                    // A view that keeps rows learns that this one ends.
-                    if above >= Line(0) {
-                        self.damage.damage_line(above.0 as usize);
-                    }
+                // A snapshot marks the rows a prompt wraps onto as continued.
+                if kind == SemanticPrompt::Prompt {
+                    self.end_line_above_prompt();
                 }
             }
             SemanticMark::Input { until_eol } => {
@@ -11370,8 +11377,13 @@ mod tests {
             });
             rows.filter(|row| !row.is_empty()).collect()
         };
-        for cols in [7, 10, 20] {
-            assert_eq!(shown("\x1b]133;P;k=i\x07", cols), ["out%", "$ a", "b", "$"]);
+        // The last one is of a shell that draws its prompt again: a host may tell
+        // where the prompt starts by other means.
+        for mark in ["A", "P;k=i", "P;k=c;redraw=1"] {
+            for cols in [7, 10, 20] {
+                let mark = format!("\x1b]133;{mark}\x07");
+                assert_eq!(shown(&mark, cols), ["out%", "$ a", "b", "$"], "{mark:?}");
+            }
         }
         // Nothing says so without a mark, and one inside a row says nothing.
         assert_eq!(shown("", 20)[0], "out%      $ a");
