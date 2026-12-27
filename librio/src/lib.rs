@@ -1663,6 +1663,30 @@ impl Surface {
         self.terminal.lock().history_size()
     }
 
+    /// Compress the rows above the viewport, at most `max_blocks` blocks of
+    /// them (`None`: all), oldest first; whether more is left. For a host
+    /// that feeds the surface itself, so that no reader of Rio's does it: a
+    /// few blocks at a time once the output is quiet, and again after
+    /// something read the history ([`Self::history_decodes`] tells).
+    /// Nothing that can be read changes.
+    pub fn compress_history(&self, max_blocks: Option<usize>) -> bool {
+        self.terminal.lock().compress_history(max_blocks)
+    }
+
+    /// How many blocks of the history reads decoded, ever: when it has
+    /// changed, there are decoded copies for [`Self::compress_history`] to
+    /// drop.
+    pub fn history_decodes(&self) -> u64 {
+        self.terminal.lock().history_decodes()
+    }
+
+    /// Rows of the primary screen's history that are compressed, and that
+    /// aren't.
+    pub fn compressed_rows(&self) -> (usize, usize) {
+        let m = self.terminal.lock().history_memory();
+        (m.compressed_rows, m.plain_rows)
+    }
+
     /// The ids ([`RenderState::row_id`]) of the rows above the primary
     /// screen, whichever screen is up.
     pub fn primary_scrollback(&self) -> std::ops::Range<u64> {
@@ -2991,6 +3015,23 @@ mod tests {
         assert_eq!(replica.dump(), surface.dump());
         assert_eq!(replica.history_size(), surface.history_size());
         assert_eq!(replica.serialize(), first);
+    }
+
+    // A host that feeds the surface compresses its history: a few blocks a
+    // call, and nothing read changes.
+    #[test]
+    fn a_host_compresses_the_history() {
+        let surface = quiet_surface(40, 5);
+        for i in 0..2_000 {
+            surface.inject_output(format!("line {i}\r\n").as_bytes());
+        }
+        let before = surface.search("line 1[0-9]*", 5_000);
+        assert_eq!(surface.compressed_rows().0, 0);
+        assert!(surface.compress_history(Some(1)), "more is left");
+        while surface.compress_history(Some(1)) {}
+        let (compressed, plain) = surface.compressed_rows();
+        assert!(compressed > plain, "{compressed} compressed, {plain} not");
+        assert_eq!(surface.search("line 1[0-9]*", 5_000), before);
     }
 
     // Search coordinates are ring-relative: line 0 is the top of the
