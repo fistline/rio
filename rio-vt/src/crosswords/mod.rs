@@ -3833,13 +3833,16 @@ impl<U: EventListener> Crosswords<U> {
     /// extras, the way [`Self::snapshot_visible`] copies the viewport,
     /// but leaving the damage and every row's dirty bit alone: it reads
     /// rows for a host that shows scrollback somewhere else, alongside a
-    /// renderer that still needs the damage. `start..start + count` must
-    /// lie within the scrollback and the screen.
+    /// renderer that still needs the damage. Compressed rows stay so, their
+    /// blocks decoded by `reader`. `start..start + count` must lie within
+    /// the scrollback and the screen.
+    #[allow(clippy::too_many_arguments)]
     pub fn snapshot_lines(
         &self,
         grid: &Grid<Square>,
         start: Line,
         count: usize,
+        reader: &mut grid::compress::BlockReader<Square>,
         dst: &mut Vec<Row<Square>>,
         row_styles: &mut Vec<Vec<crate::crosswords::style::Style>>,
         extras: &mut rustc_hash::FxHashMap<u16, crate::crosswords::square::Extras>,
@@ -3848,7 +3851,7 @@ impl<U: EventListener> Crosswords<U> {
         row_styles.resize_with(count, Vec::new);
         extras.clear();
         for i in 0..count {
-            let src = grid.row(Line(start.0 + i as i32));
+            let src = grid.row_by(Line(start.0 + i as i32), reader);
             match dst.get_mut(i) {
                 Some(row) => row.copy_from_ref(src),
                 None => dst.push(Row::from_ref(src)),

@@ -30,7 +30,7 @@
 
 use super::buffer::{PageBuf, Pool};
 use crate::crosswords::square::Square;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Rows per block (and page). Bigger blocks compress better (cells repeat
 /// from row to row) and cost more to decode when one of their rows is read:
@@ -139,6 +139,40 @@ impl<T> Block<T> {
         self.cache
             .get()
             .map_or(0, |buf| buf.len() * std::mem::size_of::<T>())
+    }
+}
+
+/// The compressed block a reader of history decoded last, for itself:
+/// the grid's stays compressed, where a read through [`super::Grid::row`]
+/// leaves it decoded until the next pass. Rows read in order decode every
+/// block once, and never hold more than one.
+pub struct BlockReader<T> {
+    /// Blocks don't change, so holding on to one is enough to know it again.
+    last: Option<(Arc<Block<T>>, PageBuf<T>)>,
+}
+
+impl<T> Default for BlockReader<T> {
+    fn default() -> Self {
+        BlockReader { last: None }
+    }
+}
+
+impl<T> BlockReader<T> {
+    /// The cells of `block`.
+    pub(crate) fn cells<'a>(&'a mut self, block: &'a Arc<Block<T>>) -> &'a [T] {
+        if let Some(buf) = block.cache.get() {
+            return buf.as_slice();
+        }
+        if !self
+            .last
+            .as_ref()
+            .is_some_and(|(b, _)| Arc::ptr_eq(b, block))
+        {
+            // The one before it first: its mapping is the next one's.
+            self.last = None;
+            self.last = Some((block.clone(), (block.decode)(block)));
+        }
+        self.last.as_ref().map_or(&[], |(_, buf)| buf.as_slice())
     }
 }
 
@@ -992,6 +1026,53 @@ mod tests {
             a.term.compress_history(None);
             assert_eq!(a.read(), b.read());
         }
+    }
+
+    #[test]
+    fn reading_ranges_of_the_history_leaves_it_compressed() {
+        let (a, b) = twins(30, 5, 2_000, 800);
+        let packed = a.packed();
+        assert!(packed > 700, "{packed}");
+        let read = |t: &T,
+                    reader: &mut super::BlockReader<super::Square>,
+                    count: usize| {
+            let grid = t.term.primary_grid();
+            let (mut rows, mut styles) = (Vec::new(), Vec::new());
+            let (mut extras, mut all) = (rustc_hash::FxHashMap::default(), Vec::new());
+            let mut line = -(grid.history_size() as i32);
+            while line < 0 {
+                t.term.snapshot_lines(
+                    grid,
+                    Line(line),
+                    count.min(-line as usize),
+                    reader,
+                    &mut rows,
+                    &mut styles,
+                    &mut extras,
+                );
+                let mut ids: Vec<_> = extras.keys().copied().collect();
+                ids.sort_unstable();
+                all.push((rows.clone(), styles.clone(), ids));
+                line += count as i32;
+            }
+            all
+        };
+        for count in [1, 7, 5 * super::BLOCK_ROWS] {
+            let before = decodes();
+            let (mut ra, mut rb) =
+                (super::BlockReader::default(), super::BlockReader::default());
+            assert!(
+                read(&a, &mut ra, count) == read(&b, &mut rb, count),
+                "{count}"
+            );
+            assert_eq!(
+                decodes() - before,
+                packed / super::BLOCK_ROWS,
+                "{count}: once each"
+            );
+            assert_eq!(a.term.history_decodes(), 0, "{count}");
+        }
+        assert_eq!(a.packed(), packed);
     }
 
     #[test]

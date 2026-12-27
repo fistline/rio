@@ -1618,6 +1618,21 @@ impl<T> Storage<T> {
         }
     }
 
+    /// [`Self::row`], a compressed row's cells decoded by `reader` for
+    /// itself (see [`compress::BlockReader`]).
+    pub fn row_by<'a>(
+        &'a self,
+        line: Line,
+        reader: &'a mut compress::BlockReader<T>,
+    ) -> RowRef<'a, T> {
+        let header = self.headers[self.compute_index(line)];
+        RowRef {
+            header,
+            cells: self.pages.cells_by(header.loc(), reader),
+            marks: self.marks_of(header),
+        }
+    }
+
     /// The cells of the row at ring `index` to read: the memo of the last
     /// row written answers for that row (see [`RowMemo`]).
     #[inline(always)]

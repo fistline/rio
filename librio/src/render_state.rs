@@ -231,6 +231,8 @@ pub struct RenderState {
     /// Set by [`Self::update_rows`]: the id of the first row held, which
     /// are then not the viewport's.
     rows_from: Option<u64>,
+    /// The compressed block of the scrollback it read last.
+    reader: rio_vt::crosswords::grid::compress::BlockReader<Square>,
     alt_screen: bool,
     /// Every image placement on the active screen (kitty direct
     /// overlays and virtual placeholder runs, sixel/iTerm2 images),
@@ -288,6 +290,7 @@ impl RenderState {
             selection: None,
             history_size: 0,
             rows_from: None,
+            reader: Default::default(),
             alt_screen: false,
             images: Vec::new(),
             images_scratch: Vec::new(),
@@ -720,6 +723,7 @@ impl RenderState {
             grid,
             rio_vt::crosswords::pos::Line((start as i64 - base as i64) as i32),
             (end - start) as usize,
+            &mut self.reader,
             &mut self.rows,
             &mut self.row_styles,
             &mut self.extras,

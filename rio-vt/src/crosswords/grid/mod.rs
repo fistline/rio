@@ -1186,6 +1186,17 @@ impl<T> Grid<T> {
         self.raw.row(line)
     }
 
+    /// The row to read, compressed history left so (see
+    /// [`Storage::row_by`]).
+    #[inline]
+    pub fn row_by<'a>(
+        &'a self,
+        line: Line,
+        reader: &'a mut compress::BlockReader<T>,
+    ) -> RowRef<'a, T> {
+        self.raw.row_by(line, reader)
+    }
+
     /// The row's header, its cells left alone (see [`Storage::header`]).
     #[inline]
     pub fn header(&self, line: Line) -> RowHeader {

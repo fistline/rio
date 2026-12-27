@@ -23,7 +23,7 @@
 //! values are never dropped, only unmapped.
 
 use super::buffer::{PageBuf, Pool};
-use super::compress::{Block, BLOCK_ROWS};
+use super::compress::{Block, BlockReader, BLOCK_ROWS};
 use std::collections::VecDeque;
 use std::fmt;
 use std::mem;
@@ -171,6 +171,22 @@ impl<T> Pages<T> {
             },
             PageState::Packed(block) => &block.cells()[slot * stride..slot * stride + w],
             PageState::Free => unreachable!("a row's page is in use"),
+        }
+    }
+
+    /// [`Self::cells`], a packed page's decoded by `reader` for itself.
+    pub(crate) fn cells_by<'a>(
+        &'a self,
+        loc: u32,
+        reader: &'a mut BlockReader<T>,
+    ) -> &'a [T] {
+        let (p, slot) = Self::split(loc);
+        match &self.pages[p].state {
+            PageState::Packed(block) => {
+                let at = slot * self.stride;
+                &reader.cells(block)[at..at + self.width]
+            }
+            _ => self.cells(loc),
         }
     }
 
