@@ -114,3 +114,18 @@ fn the_primary_rows_are_read_under_the_alternate_screen() {
     s.inject_output(b"\x1b[?1049l\x1b[3J\x1b[3J");
     assert_eq!(s.primary_scrollback_clears(), clears + 2);
 }
+
+/// The prompt a shell draws again after a resize is known by its first row,
+/// until the line editor is done with it.
+#[test]
+fn the_prompt_being_edited_has_a_row() {
+    let s = surface(100);
+    s.inject_output(b"r0\r\nr1\r\nr2\r\nr3\r\n\x1b[?2004h");
+    assert_eq!(s.redrawn_prompt_row(), None);
+    s.inject_output(b"\x1b]133;P;k=c;redraw=1\x07top\r\nend% a");
+    assert_eq!(s.redrawn_prompt_row(), Some(4));
+    s.inject_output(b"\x1b[3J");
+    assert_eq!(s.redrawn_prompt_row(), Some(4));
+    s.inject_output(b"\r\n\x1b[?2004l");
+    assert_eq!(s.redrawn_prompt_row(), None);
+}

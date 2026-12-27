@@ -1068,6 +1068,14 @@ impl<U: EventListener> Crosswords<U> {
         screen + i64::from(self.grid.cursor.pos.row.0)
     }
 
+    /// The first row of the prompt being edited, if its shell draws it again
+    /// after a resize (OSC 133 `redraw=1`), counted from the first row there
+    /// ever was.
+    pub fn redrawn_prompt_row(&self) -> Option<u64> {
+        let row = self.prompt_redraw?.row;
+        u64::try_from(row).ok()
+    }
+
     /// Before the width changes: remember how many rows the prompt takes, for
     /// [`Self::find_redrawn_prompt`].
     fn keep_prompt_layout(&mut self) {

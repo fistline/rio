@@ -1697,6 +1697,12 @@ impl Surface {
         oldest..oldest + grid.history_size() as u64
     }
 
+    /// Id of the first row of the prompt being edited, if its shell draws it
+    /// again after a resize (OSC 133 `redraw=1`).
+    pub fn redrawn_prompt_row(&self) -> Option<u64> {
+        self.terminal.lock().redrawn_prompt_row()
+    }
+
     /// How often the primary screen's scrollback was cleared (`CSI 3 J`, a
     /// full reset), whichever screen is up.
     pub fn primary_scrollback_clears(&self) -> u64 {
