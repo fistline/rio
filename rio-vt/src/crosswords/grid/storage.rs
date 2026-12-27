@@ -307,6 +307,18 @@ impl<T> Storage<T> {
     where
         T: Clone + Default,
     {
+        let from = self.len;
+        self.initialize_unfilled(additional_rows);
+        self.ensure_cells(from);
+    }
+
+    /// [`Self::initialize`] for a rotation that follows
+    /// ([`Self::rotate_unfilled`]): the rows it brings into use come from the
+    /// end of the ring and are given blank ones, so none gets cells here. One
+    /// that did would be left among the ring's spare rows, with a slot in a
+    /// page of rows long gone by the time it comes round.
+    #[inline]
+    pub fn initialize_unfilled(&mut self, additional_rows: usize) {
         self.forget();
         if self.len + additional_rows > self.headers.len() {
             // Keep the scrollback over-allocation headroom (amortizes the
@@ -314,10 +326,7 @@ impl<T> Storage<T> {
             let realloc_size = self.headers.len() + max(additional_rows, MAX_CACHE_SIZE);
             self.refill_to(realloc_size);
         }
-
-        let from = self.len;
         self.len += additional_rows;
-        self.ensure_cells(from);
     }
 
     /// Give the rows from the `from`th in ring order to `len` the cells
@@ -1801,8 +1810,7 @@ impl<T: Clone + Default> Storage<T> {
     /// one pass), so a line that scrolls in costs no write of its own, and
     /// the slot given up isn't scrubbed (nothing reads it, and its page is
     /// cleared when its last row is gone). For a row nothing refers to any
-    /// more, the one that left the history. (A row that held little is
-    /// reset in place.)
+    /// more, the one that left the history.
     #[inline]
     pub fn blank_line(&mut self, line: Line, template: &T)
     where
@@ -1810,10 +1818,16 @@ impl<T: Clone + Default> Storage<T> {
     {
         let index = self.compute_index(line);
         let old = self.headers[index];
-        // A row that held little is cheaper reset where it is (only what it
-        // held is written) than replaced (a row's width of fresh page is
-        // cleared): the row that left stands for the lines coming.
-        if old.loc() != NO_LOC && old.occ() * 2 <= self.pages.width() {
+        // A row already in the page of the newest rows (its cells given a
+        // moment ago, as the history grows, or a ring of few rows) stays
+        // there: only what it held is written. Not one of an older page,
+        // however little it held: it would keep the page, which the longer
+        // rows around it leave, and lines of all lengths would come to
+        // several times the pages their rows need.
+        if old.loc() != NO_LOC
+            && old.occ() * 2 <= self.pages.width()
+            && self.pages.in_newest(old.loc())
+        {
             if self.pages.is_packed(old.loc()) {
                 self.discard_packed(index);
             }

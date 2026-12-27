@@ -236,6 +236,13 @@ impl<T> Pages<T> {
         self.cur.map(|(p, _)| p as usize)
     }
 
+    /// Whether `loc` is in the page made last: the one being filled, or that
+    /// has just been.
+    #[inline]
+    pub(crate) fn in_newest(&self, loc: u32) -> bool {
+        self.pages[Self::page_of(loc)].seq + 1 == self.next_seq
+    }
+
     /// The page of `loc`.
     #[inline]
     pub(crate) fn page_of(loc: u32) -> usize {

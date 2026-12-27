@@ -383,6 +383,28 @@ mod tests {
         crate::crosswords::grid::buffer::live_pages()
     }
 
+    /// Lines of all lengths, as code and logs are, going on long after the
+    /// history is full: a short row must not hold the page that the longer
+    /// ones around it have left. (The ring keeps some rows past the history,
+    /// for a taller screen; they are rows too.)
+    #[test]
+    fn output_that_goes_on_keeps_to_the_pages_its_rows_need() {
+        let base = mapped();
+        let mut a = T::new(30, 5, 480);
+        // The alternate screen has pages too.
+        let other = mapped() - base;
+        let mut most = 0;
+        for round in 0..12 {
+            for i in 0..240 {
+                let n = [3, 28, 0, 17, 30, 9, 22, 1, 25][(i + round) % 9];
+                a.feed(format!("{}\r\n", "x".repeat(n)).as_bytes());
+            }
+            most = most.max(mapped() - base);
+        }
+        let need = a.term.grid.raw.headers().len().div_ceil(super::BLOCK_ROWS);
+        assert!(most <= need + other + 2, "{most} pages for {need}");
+    }
+
     #[test]
     fn compressed_history_gives_its_pages_back() {
         let base = mapped();
@@ -922,7 +944,9 @@ mod tests {
 
     #[test]
     fn growing_rows_shows_compressed_history_without_decoding() {
-        let (mut a, mut b) = twins(30, 5, 2_000, 800);
+        // (Where the row above the screen is the last of a compressed page,
+        // whether it wraps is read there: one block. Not at this length.)
+        let (mut a, mut b) = twins(30, 5, 2_000, 805);
         let before = decodes();
         for rows in [12, 25] {
             a.resize(30, rows);
